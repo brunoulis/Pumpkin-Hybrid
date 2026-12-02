@@ -498,7 +498,9 @@ mod tests {
         for loader in ["fabric", "neoforge", "forge"] {
             let common = format!("com/natamus/collective_common_{loader}/");
             assert!(served(&format!("{common}config/DuskConfig"), "init"));
-            assert!(!served(&format!("{common}config/GenerateJSONFiles"), "requestJSONFile"));
+            // Villager Names' JSON files: the host writes them (`collective.rs`).
+            assert!(served(&format!("{common}config/GenerateJSONFiles"), "requestJSONFile"));
+            assert!(!served(&format!("{common}config/GenerateJSONFiles"), "unknown"));
             assert!(!served(&format!("com/natamus/collective/{loader}/callbacks/X"), "static.Y"));
             assert!(is_dusk_config(&format!("{common}config/DuskConfig")));
             assert!(is_entry(&format!("L{common}config/DuskConfig$Entry;")));

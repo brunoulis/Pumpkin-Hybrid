@@ -532,9 +532,30 @@ impl Emitter<'_> {
                 (block, target)
             })
             .collect();
+        // A server object answers on the server, when the interface's method has a slot there,
+        // as a Minecraft enum's `Comparable.compareTo` in a `TreeMap`.
+        let foreign = plain
+            .host_slots
+            .get(&(interface.to_owned(), name.to_owned(), descriptor.to_owned()))
+            .copied()
+            .and_then(|slot| {
+                // An `Object` argument goes to the server as `equals`'s does.
+                let mut types = plain.wire_types();
+                types.insert("java/lang/Object".to_owned());
+                let (wires, _) = super::host::wires(descriptor, &types)?;
+                let block = b.create_block();
+                switch.set_entry(plain.ids[super::host::FOREIGN] as u128, block);
+                Some((slot, wires, block))
+            });
         // Before the switch, in a block every case follows.
         let site = self.barrier_site(&mut b, -200102)?;
         switch.emit(&mut b, class, fallback);
+        if let Some((slot, wires, block)) = foreign {
+            b.switch_to_block(block);
+            let answer =
+                self.host_word(&mut b, slot, params[0], &wires, &params[1..=arguments], status, arena)?;
+            b.ins().return_(&[answer]);
+        }
         let unsupported = |b: &mut FunctionBuilder<'_>| {
             if let Some((address, code)) = site {
                 let code = b.ins().iconst(types::I64, code);
@@ -1331,9 +1352,23 @@ impl Emitter<'_> {
         self.typed_helpers.insert(key.clone(), id);
         context.func.name = UserFuncName::user(0, id.as_u32());
         let (interface, name, descriptor) = key;
+        // A server object answers on the server when the interface's method has a slot there,
+        // as a NeoForge `DeferredHolder` a mod keeps as its `Supplier`.
+        let foreign_slot = plain
+            .host_slots
+            .get(&(interface.clone(), name.clone(), descriptor.clone()))
+            .copied()
+            .and_then(|slot| {
+                let mut types = plain.wire_types();
+                types.insert("java/lang/Object".to_owned());
+                Some((slot, super::host::wires(descriptor, &types)?.0))
+            });
         let mut targets = Vec::new();
         for class in &plain.concrete {
             if super::collections::modelled(class) || !plain.is_a(class, interface) {
+                continue;
+            }
+            if foreign_slot.is_some() && class == super::host::FOREIGN {
                 continue;
             }
             let reference = plain
@@ -1373,6 +1408,11 @@ impl Emitter<'_> {
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
             eprintln!("HELPER {helper_number} {}.{}{}", key.0, key.1, key.2);
         }
+        let foreign = foreign_slot.map(|(slot, wires)| {
+            let block = b.create_block();
+            switch.set_entry(plain.ids[super::host::FOREIGN] as u128, block);
+            (slot, wires, block)
+        });
         let site = self.barrier_site(&mut b, 0)?;
         switch.emit(&mut b, class, fallback);
         for (block, target) in cases {
@@ -1380,6 +1420,27 @@ impl Emitter<'_> {
             let found = b.ins().call(target, &params);
             let values = b.inst_results(found).to_vec();
             b.ins().return_(&values);
+        }
+        if let Some((slot, wires, block)) = foreign {
+            b.switch_to_block(block);
+            let arena = params[params.len() - 1];
+            let arguments = &params[1..params.len() - 2];
+            let answer = self.host_word(&mut b, slot, params[0], &wires, arguments, status, arena)?;
+            if result == Kind::Void {
+                b.ins().return_(&[]);
+            } else {
+                // The word as the result's type, as `host_call` reads it.
+                let value = match result.ty() {
+                    types::I32 => b.ins().ireduce(types::I32, answer),
+                    types::F32 => {
+                        let bits = b.ins().ireduce(types::I32, answer);
+                        b.ins().bitcast(types::F32, MemFlagsData::new(), bits)
+                    }
+                    types::F64 => b.ins().bitcast(types::F64, MemFlagsData::new(), answer),
+                    _ => answer,
+                };
+                b.ins().return_(&[value]);
+            }
         }
         b.switch_to_block(fallback);
         let code = b.ins().iconst(types::I32, super::unsupported_code());

@@ -46,6 +46,10 @@ pub struct ContentBlock {
     pub jump_factor: f32,
     /// The light every state emits, 0 to 15.
     pub luminance: u8,
+    /// The block's state properties and their values in order (`true` and `false` for a
+    /// boolean), and the values of its default state.
+    pub properties: Vec<(String, Vec<String>)>,
+    pub default_state: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +214,8 @@ fn default_block() -> ContentBlock {
         speed_factor: 1.0,
         jump_factor: 1.0,
         luminance: 0,
+        properties: Vec::new(),
+        default_state: Vec::new(),
     }
 }
 
@@ -1099,6 +1105,8 @@ mod tests {
                 speed_factor: 1.0,
                 jump_factor: 1.0,
                 luminance: 0,
+                properties: Vec::new(),
+                default_state: Vec::new(),
             }
         );
         assert_eq!(content.blocks[15].map_color, 2);

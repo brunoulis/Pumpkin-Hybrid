@@ -7,7 +7,7 @@ use pumpkin_data::BlockId;
 use pumpkin_data::{
     Block,
     block_properties::{EnumVariants, NoteblockInstrument},
-    block_registry::{BlockDrops, BlockExtras, BlockRegistration, ShapeDefinition},
+    block_registry::{BlockDrops, BlockExtras, BlockRegistration, PropertyDefinition, PropertyKind, ShapeDefinition},
     item::Item,
     item_registry::ItemRegistration,
 };
@@ -82,8 +82,19 @@ pub(super) fn register(
             let registered = Block::register_dynamic_with(
                 BlockRegistration {
                     key: block.key.clone(),
-                    properties: Vec::new(),
-                    default_state: Vec::new(),
+                    properties: block
+                        .properties
+                        .iter()
+                        .map(|(name, values)| PropertyDefinition {
+                            name: name.clone(),
+                            kind: if values == &["true", "false"] {
+                                PropertyKind::Bool
+                            } else {
+                                PropertyKind::Enum(values.clone())
+                            },
+                        })
+                        .collect(),
+                    default_state: block.default_state.clone(),
                     hardness: block.hardness,
                     blast_resistance: block.blast_resistance,
                     requires_correct_tool: block.requires_correct_tool,

@@ -1,0 +1,42 @@
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -382,12 +382,19 @@ impl DynamicBlockEntityRegistration {
+ static DYNAMIC_BLOCK_ENTITIES: OnceLock<Vec<DynamicBlockEntityRegistration>> = OnceLock::new();
+
+ pub fn dynamic_block_entity_ids() -> impl Iterator<Item = (&'static str, u16)> {
++    // One wire id per type: a type several blocks share takes its first block's place.
++    let mut seen: Vec<&'static str> = Vec::new();
+     DYNAMIC_BLOCK_ENTITIES
+         .get()
+         .into_iter()
+         .flatten()
+-        .enumerate()
+-        .map(|(index, entry)| (entry.id, (BLOCK_ENTITY_TYPES.len() + index) as u16))
++        .filter_map(move |entry| {
++            if seen.contains(&entry.id) {
++                return None;
++            }
++            seen.push(entry.id);
++            Some((entry.id, (BLOCK_ENTITY_TYPES.len() + seen.len() - 1) as u16))
++        })
+ }
+
+ pub(crate) fn block_entity_wire_id(key: &str) -> Option<u16> {
+@@ -431,10 +438,12 @@ pub fn register_dynamic_block_entities(
+         {
+             return Err("Dynamic block entities require a dynamic block and a custom resource ID");
+         }
+-        if entries[..index]
+-            .iter()
+-            .any(|other| other.block.id == entry.block.id || other.id == entry.id)
+-        {
++        // A type may serve several blocks, as vanilla's `BlockEntityType` does: the same id
++        // with the same factory. A block has one type.
++        if entries[..index].iter().any(|other| {
++            other.block.id == entry.block.id
++                || (other.id == entry.id && !std::ptr::fn_addr_eq(other.create, entry.create))
++        }) {
+             return Err("Duplicate dynamic block entity registration");
+         }
+     }

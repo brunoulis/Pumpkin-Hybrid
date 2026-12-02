@@ -331,6 +331,8 @@ pub(super) fn serve(
                 "COMMON" => "COMMON",
                 "CLIENT" => "CLIENT",
                 "SERVER" => "SERVER",
+                // NeoForge's: a common config the client also gets.
+                "SYNCED" => "SYNCED",
                 _ => return Some(None),
             };
             Some(constant(
@@ -365,6 +367,24 @@ pub(super) fn serve(
             )?;
             with(index, |spec| spec.loaded = Some(table))?;
             Some(if arguments.len() == 3 { 0 } else { add(Object::ModConfig) })
+        })(),
+        // NeoForge's `ModContainer.registerConfig(type, spec[, file])`: a startup, common or
+        // synced config loads as it is registered, from `config/modId-type.toml`.
+        ("ModContainer", "registerConfig") if matches!(arguments.len(), 2 | 3) => (|| {
+            let Some(Object::NeoContainer(modid)) = this.clone() else { return None };
+            let (Some(Object::ConfigType(kind @ ("STARTUP" | "COMMON" | "SYNCED"))), Some(Object::ConfigSpec(index))) =
+                (argument(arguments[0]), argument(arguments[1]))
+            else {
+                return None;
+            };
+            let file = match arguments.get(2) {
+                Some(&file) => read_string(file)?,
+                None => format!("{modid}-{}.toml", kind.to_lowercase()),
+            };
+            let folder = std::env::current_dir().ok()?;
+            let table = load(index, &folder.join("config"), &folder.join("defaultconfigs"), &file)?;
+            with(index, |spec| spec.loaded = Some(table))?;
+            Some(0)
         })(),
         ("ModConfigSpec$IntValue", "getAsInt" | "get")
         | ("ModConfigSpec$EnumValue", "get")

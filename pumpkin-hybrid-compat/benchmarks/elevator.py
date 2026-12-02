@@ -70,13 +70,18 @@ with launch(command, folder, log) as server:
         name = f"elevatorid:elevator_{colour}"
         result[f"{colour} place"] = cmd(f"setblock {x} 100 0 {name}[facing=east,directional=true]",
                                         r"(Changed the block|Could not set|Unknown|Invalid|Incorrect)[^\r\n]*")
-        result[f"{colour} state"] = cmd(f"execute if block {x} 100 0 {name}[facing=east,directional=true,show_arrow=false]",
+        result[f"{colour} state"] = cmd(f"execute if block {x} 100 0 {name}[facing=east,directional=true,show_arrow=true]",
                                         r"Test (passed|failed)[^\r\n]*")
         result[f"{colour} tag"] = cmd(f"execute if block {x} 100 0 #elevatorid:elevators", r"Test (passed|failed)[^\r\n]*")
         result[f"{colour} entity"] = cmd(f"data get block {x} 100 0", block)
         result[f"{colour} camo"] = cmd(f'data merge block {x} 100 0 {{held_id:{{Name:"minecraft:oak_planks"}}}}',
                                        r"(Modified|Nothing changed|is not a block entity|Unknown|Invalid)[^\r\n]*")
         result[f"{colour} held"] = cmd(f"data get block {x} 100 0 held_id", block)
+        # A state with properties, none of whose keys share a bucket of Java's `HashMap` (whose
+        # order within a bucket Pumpkin's printer does not keep).
+        cmd(f'data merge block {x} 100 0 {{held_id:{{Name:"minecraft:repeater",Properties:{{facing:"east",delay:"3"}}}}}}',
+            r"(Modified|Nothing changed|is not a block entity|Unknown|Invalid)[^\r\n]*")
+        result[f"{colour} held repeater"] = cmd(f"data get block {x} 100 0 held_id", block)
         send(server, "kill @e[type=item]")
         time.sleep(1)
         cmd(f"setblock {x} 100 0 minecraft:air destroy", r"(Changed the block|Could not set)[^\r\n]*")

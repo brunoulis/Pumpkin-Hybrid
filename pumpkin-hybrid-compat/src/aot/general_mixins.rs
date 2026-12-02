@@ -2047,21 +2047,172 @@ pub(super) fn directory_streams(parsed: &mut [ClassFile<'_>]) -> bool {
     used
 }
 
-/// `new EnumMap(E.class)` becomes `new TreeMap(null)`: an enum's natural order is its
-/// ordinal's, the order an `EnumMap` keeps, and both refuse a null key. Its calls go to the
-/// tree. A method with an `EnumMap` made from a class that is no literal stays as it is.
-// shortcut: a key of another enum is not a `ClassCastException` until it is compared, as in an
-// `EnumMap`; model the key type when a mod depends on that.
-pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
-    const ENUM_MAP: &str = "java/util/EnumMap";
-    const TREE_MAP: &str = "java/util/TreeMap";
+/// The method that makes an object of a hosted class whose constructor compiles.
+pub(crate) const HOSTED_NEW: &str = "pumpkin$new";
+/// The call a hosted class's constructor makes to its server superclass's.
+pub(crate) const HOSTED_SUPER: &str = "pumpkin$super";
+
+/// A NeoForge mod's class that extends a server class and whose constructor does more than call
+/// its superclass's, as a block that registers its default state: `new C` becomes
+/// `C.pumpkin$new()`, which the server answers with an object of class `C` whose kind its
+/// nearest server superclass (the result type) tells, and the constructors then run compiled on
+/// it. Their `super(...)` to the server class becomes `this.pumpkin$super(...)`, which the server
+/// answers by initialising the object as that constructor would.
+pub(super) fn hosted_constructors(
+    parsed: &mut [ClassFile<'_>],
+    host: &BTreeSet<String>,
+    server_mixins: &BTreeSet<String>,
+) {
+    let hosted = super::host::hosted_classes(parsed, host, server_mixins, true);
+    let constructible = super::host::constructible(parsed, &hosted, true);
+    let parents: HashMap<String, String> = parsed
+        .iter()
+        .filter_map(|class| Some((class.this_class.to_string(), class.super_class.as_deref()?.to_owned())))
+        .collect();
+    // Each such class and its nearest server superclass.
+    let made: HashMap<String, String> = hosted
+        .iter()
+        .filter(|class| !constructible.contains(*class) && !server_mixins.contains(*class))
+        .filter_map(|class| {
+            let mut current = parents.get(class)?;
+            while !host.contains(current) {
+                current = parents.get(current)?;
+            }
+            Some((class.clone(), current.clone()))
+        })
+        .collect();
+    // A static a hosted class inherits from its server superclass, as a block's `FACING`.
+    let declared: BTreeSet<(String, String)> = parsed
+        .iter()
+        .flat_map(|class| class.fields.iter().map(|field| (class.this_class.to_string(), field.name.to_string())))
+        .collect();
+    let server_owner = |owner: &str, field: &str| -> Option<String> {
+        if !hosted.contains(owner) {
+            return None;
+        }
+        let mut current = owner.to_owned();
+        while !host.contains(&current) {
+            if declared.contains(&(current.clone(), field.to_owned())) {
+                return None;
+            }
+            current = parents.get(&current)?.clone();
+        }
+        Some(current)
+    };
     for class in parsed.iter_mut() {
         for method in &mut class.methods {
             let Some(code) = code_of(method) else {
                 continue;
             };
             for bytecode in code.bytecode.iter_mut() {
+                for (_, op) in bytecode.opcodes.iter_mut() {
+                    if let Opcode::Getstatic(field) = &*op
+                        && let Some(owner) = server_owner(&field.class_name, &field.name_and_type.name)
+                    {
+                        *op = Opcode::Getstatic(member_ref(&owner, &field.name_and_type.name, &field.name_and_type.descriptor));
+                    }
+                }
+            }
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    for class in parsed.iter_mut() {
+        let this = class.this_class.to_string();
+        let server_parent = made
+            .get(&this)
+            .filter(|_| parents.get(&this).is_some_and(|parent| host.contains(parent)))
+            .cloned();
+        for method in &mut class.methods {
+            let constructor = method.name == "<init>";
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                // Objects of the server class made inside a constructor are not `this`.
+                let mut pending = 0_usize;
+                for (_, op) in bytecode.opcodes.iter_mut() {
+                    let replacement = match &*op {
+                        Opcode::New(name) if made.contains_key(name.as_ref()) => Some(Opcode::Invokestatic(
+                            member_ref(name, HOSTED_NEW, &format!("()L{};", made[name.as_ref()])),
+                        )),
+                        Opcode::New(name) if server_parent.as_deref() == Some(name.as_ref()) => {
+                            pending += 1;
+                            None
+                        }
+                        Opcode::Invokespecial(call)
+                            if constructor
+                                && call.name_and_type.name == "<init>"
+                                && server_parent.as_deref() == Some(call.class_name.as_ref()) =>
+                        {
+                            if pending > 0 {
+                                pending -= 1;
+                                None
+                            } else {
+                                Some(Opcode::Invokevirtual(member_ref(
+                                    &this,
+                                    HOSTED_SUPER,
+                                    &call.name_and_type.descriptor,
+                                )))
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *op = replacement;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `new EnumMap(E.class)` becomes `new TreeMap(null)`: an enum's natural order is its
+/// ordinal's, the order an `EnumMap` keeps, and both refuse a null key. Its calls go to the
+/// tree, and its fields hold trees. A method with an `EnumMap` made from a class that is no literal stays as it is.
+// shortcut: a key of another enum is not a `ClassCastException` until it is compared, as in an
+// `EnumMap`; model the key type when a mod depends on that.
+pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
+    const ENUM_MAP: &str = "java/util/EnumMap";
+    const TREE_MAP: &str = "java/util/TreeMap";
+    for class in parsed.iter_mut() {
+        // Fields of type `EnumMap` hold the trees.
+        for field in &mut class.fields {
+            if field.descriptor.to_string() == "Ljava/util/EnumMap;"
+                && let Ok(tree) = ClassName::try_from(Cow::Borrowed(TREE_MAP))
+            {
+                field.descriptor = cafebabe::descriptors::FieldDescriptor {
+                    dimensions: 0,
+                    field_type: FieldType::Object(tree),
+                };
+            }
+        }
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
                 let ops = &mut bytecode.opcodes;
+                for (_, op) in ops.iter_mut() {
+                    let retyped = match &*op {
+                        Opcode::Getstatic(field)
+                        | Opcode::Putstatic(field)
+                        | Opcode::Getfield(field)
+                        | Opcode::Putfield(field)
+                            if field.name_and_type.descriptor == "Ljava/util/EnumMap;" =>
+                        {
+                            member_ref(&field.class_name, &field.name_and_type.name, "Ljava/util/TreeMap;")
+                        }
+                        _ => continue,
+                    };
+                    *op = match &*op {
+                        Opcode::Getstatic(_) => Opcode::Getstatic(retyped),
+                        Opcode::Putstatic(_) => Opcode::Putstatic(retyped),
+                        Opcode::Getfield(_) => Opcode::Getfield(retyped),
+                        _ => Opcode::Putfield(retyped),
+                    };
+                }
                 let made = ops
                     .iter()
                     .filter(|(_, op)| matches!(op, Opcode::New(name) if name == ENUM_MAP))

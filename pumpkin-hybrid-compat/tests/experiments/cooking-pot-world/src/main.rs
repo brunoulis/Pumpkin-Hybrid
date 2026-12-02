@@ -926,6 +926,7 @@ async fn run() -> Result<()> {
         server_mixins::install(&code_jars, None)?;
     } else {
         server_mixins::install(&neoforge_jars, Some(fml))?;
+        entities.extend(server_mixins::mod_block_entities());
     }
     // The range a mod's `DimensionType` handlers give a vanilla dimension type, over what a
     // data JAR gave it, as a mixin's value wins over the codec's.

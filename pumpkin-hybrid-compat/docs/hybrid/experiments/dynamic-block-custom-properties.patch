@@ -1,0 +1,198 @@
+diff --git a/crates/pumpkin-command/src/argument_types/block.rs b/crates/pumpkin-command/src/argument_types/block.rs
+--- a/crates/pumpkin-command/src/argument_types/block.rs
++++ b/crates/pumpkin-command/src/argument_types/block.rs
+@@ -57,6 +57,8 @@ pub struct BlockInput {
+     pub block: &'static Block,
+     pub state_id: BlockStateId,
+     pub defined_properties: Vec<Property>,
++    /// Properties of a dynamic block that `Property` does not model, as a mod's own.
++    pub custom_properties: Vec<(String, String)>,
+     pub nbt: Option<NbtCompound>,
+ }
+
+@@ -72,6 +74,7 @@ impl BlockInput {
+             block,
+             state_id,
+             defined_properties,
++            custom_properties: Vec::new(),
+             nbt,
+         }
+     }
+@@ -81,11 +84,35 @@ impl BlockInput {
+         if state_id == self.state_id {
+             return state_id;
+         }
+-        self.block
+-            .apply_properties(state_id, &self.defined_properties)
++        let state_id = self
++            .block
++            .apply_properties(state_id, &self.defined_properties);
++        apply_custom_properties(self.block, state_id, &self.custom_properties)
+     }
+ }
+
++/// A dynamic block's state with properties `Property` does not model set; unknown ones are
++/// ignored, as `apply_properties` ignores those of another block.
++#[must_use]
++pub fn apply_custom_properties(
++    block: &Block,
++    state_id: BlockStateId,
++    custom: &[(String, String)],
++) -> BlockStateId {
++    let Some(info) = block.dynamic_info().filter(|_| !custom.is_empty()) else {
++        return state_id;
++    };
++    let Some(mut index) = info.state_index(state_id) else {
++        return state_id;
++    };
++    for (key, value) in custom {
++        if let Some(next) = info.with_value(index, key, value) {
++            index = next;
++        }
++    }
++    BlockStateId::from_raw(info.base_state_id() + index).unwrap_or(state_id)
++}
++
+ pub(crate) fn parse_nbt_compound(
+     reader: &mut StringReader,
+ ) -> Result<Option<NbtCompound>, CommandSyntaxError> {
+@@ -102,6 +129,7 @@ fn read_block_properties(
+     reader: &mut StringReader,
+     block: &'static Block,
+     block_id: &str,
++    custom: &mut Vec<(String, String)>,
+ ) -> Result<Vec<Property>, CommandSyntaxError> {
+     reader.skip();
+     reader.skip_whitespace();
+@@ -112,7 +140,14 @@ fn read_block_properties(
+         let key_start = reader.cursor();
+         let key = reader.read_string()?;
+
+-        if !block.has_property(&key) {
++        // A dynamic block's own property, which `Property` does not model.
++        let dynamic = block.dynamic_info().filter(|info| {
++            !block.has_property(&key)
++                && info
++                    .state_index(block.default_state.id)
++                    .is_some_and(|index| info.value(index, &key).is_some())
++        });
++        if !block.has_property(&key) && dynamic.is_none() {
+             reader.set_cursor(key_start);
+             return Err(ERROR_UNKNOWN_PROPERTY.create(
+                 reader,
+@@ -121,7 +156,9 @@ fn read_block_properties(
+             ));
+         }
+
+-        if defined.iter().any(|p| p.key().to_str() == key) {
++        if defined.iter().any(|p| p.key().to_str() == key)
++            || custom.iter().any(|(other, _)| *other == key)
++        {
+             reader.set_cursor(key_start);
+             return Err(ERROR_DUPLICATE_PROPERTY.create(
+                 reader,
+@@ -143,6 +180,30 @@ fn read_block_properties(
+
+         let val_start = reader.cursor();
+         let raw_value = reader.read_string()?;
++        if let Some(info) = dynamic {
++            let index = info.state_index(block.default_state.id).unwrap_or_default();
++            if info.with_value(index, &key, &raw_value).is_none() {
++                reader.set_cursor(val_start);
++                return Err(ERROR_INVALID_VALUE.create(
++                    reader,
++                    TextComponent::text(block_id.to_string()),
++                    TextComponent::text(raw_value),
++                    TextComponent::text(key),
++                ));
++            }
++            custom.push((key, raw_value));
++            reader.skip_whitespace();
++            if reader.can_read_char() {
++                if reader.peek() != Some(',') {
++                    if reader.peek() != Some(']') {
++                        return Err(ERROR_UNCLOSED_PROPERTIES.create(reader));
++                    }
++                    break;
++                }
++                reader.skip();
++            }
++            continue;
++        }
+         let prop = match block.parse_property(&key, &raw_value) {
+             Ok(prop) => prop,
+             Err(PropertyLookupError::UnknownProperty) => {
+@@ -209,20 +270,24 @@ fn parse_block_input_inner(
+         return Err(INVALID_BLOCK_ERROR_TYPE.create(reader, TextComponent::text(id_str)));
+     };
+
++    let mut custom_properties = Vec::new();
+     let defined_properties = if reader.peek() == Some('[') {
+-        read_block_properties(reader, block, &id_str)?
++        read_block_properties(reader, block, &id_str, &mut custom_properties)?
+     } else {
+         Vec::new()
+     };
+
+     let state_id = block.apply_properties(block.default_state.id, &defined_properties);
++    let state_id = apply_custom_properties(block, state_id, &custom_properties);
+     let nbt = if allow_nbt {
+         parse_nbt_compound(reader)?
+     } else {
+         None
+     };
+
+-    Ok(BlockInput::new(block, state_id, defined_properties, nbt))
++    let mut input = BlockInput::new(block, state_id, defined_properties, nbt);
++    input.custom_properties = custom_properties;
++    Ok(input)
+ }
+
+ #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+diff --git a/crates/pumpkin-command/src/argument_types/block_predicate.rs b/crates/pumpkin-command/src/argument_types/block_predicate.rs
+--- a/crates/pumpkin-command/src/argument_types/block_predicate.rs
++++ b/crates/pumpkin-command/src/argument_types/block_predicate.rs
+@@ -30,6 +30,8 @@ pub enum BlockPredicate {
+     Block {
+         block: &'static Block,
+         defined_properties: Vec<Property>,
++        /// A dynamic block's own properties, which `Property` does not model.
++        custom_properties: Vec<(String, String)>,
+         nbt: Option<NbtCompound>,
+     },
+     Tag {
+@@ -53,11 +55,26 @@ impl BlockPredicate {
+             Self::Block {
+                 block: expected,
+                 defined_properties,
++                custom_properties,
+                 nbt,
+             } => {
+                 if block.id != expected.id {
+                     return false;
+                 }
++                if !custom_properties.is_empty() {
++                    let Some(info) = block.dynamic_info() else {
++                        return false;
++                    };
++                    let Some(index) = info.state_index(state_id) else {
++                        return false;
++                    };
++                    if !custom_properties
++                        .iter()
++                        .all(|(key, value)| info.value(index, key) == Some(value.as_str()))
++                    {
++                        return false;
++                    }
++                }
+                 if !defined_properties.is_empty() {
+                     let Some(state_properties) = block.properties(state_id) else {
+                         return false;
+@@ -233,6 +250,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BlockPredicateArgument
+             Ok(BlockPredicate::Block {
+                 block: input.block,
+                 defined_properties: input.defined_properties,
++                custom_properties: input.custom_properties,
+                 nbt: input.nbt,
+             })
+         }

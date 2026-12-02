@@ -555,6 +555,10 @@ impl Plain {
             })
             .any(|parent| *parent == key.0)
         };
+        // A constructor is not inherited: `super(...)` and `this(...)` name the one they run.
+        if key.1 == "<init>" {
+            return self.hosted_methods.contains(&key).then_some(key);
+        }
         let overridden = self
             .hosted_methods
             .iter()
@@ -895,6 +899,7 @@ fn plain_classes(
     parsed: &[ClassFile<'_>],
     host_classes: &BTreeSet<String>,
     server_mixins: &BTreeSet<String>,
+    neoforge: bool,
 ) -> Plain {
     use cafebabe::{ClassAccessFlags, FieldAccessFlags};
     let by_name: HashMap<String, &ClassFile<'_>> = parsed
@@ -1415,7 +1420,7 @@ fn plain_classes(
         }
     }
     // Hosted classes before the lambdas, which may bind their methods.
-    plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins);
+    plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins, neoforge);
     plain.jar_interfaces = parsed
         .iter()
         .filter(|class| class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
@@ -1447,7 +1452,7 @@ fn plain_classes(
             (class.this_class.to_string(), closure(start))
         })
         .collect();
-    plain.constructible = host::constructible(parsed, &plain.hosted);
+    plain.constructible = host::constructible(parsed, &plain.hosted, neoforge);
     plain.hosted_supers = parsed
         .iter()
         .filter(|class| plain.hosted.contains(&*class.this_class))
@@ -1466,7 +1471,10 @@ fn plain_classes(
                 .methods
                 .iter()
                 .filter(|method| {
-                    !method.name.starts_with('<')
+                    // The constructors of one that is not constructible run compiled on the
+                    // object the server makes (`mixins::hosted_constructors`).
+                    (!method.name.starts_with('<')
+                        || (method.name == "<init>" && !plain.constructible.contains(&*class.this_class)))
                         && !method
                             .access_flags
                             .intersects(MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT)
@@ -2752,7 +2760,10 @@ fn candidates<'a, 'bytes>(
         let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
         // Instance methods and constructors only of plain classes, whose objects the arena holds,
         // and the instance methods of hosted classes, whose objects are the server's.
-        if (!is_static && !is_plain && !(hosted && method.name != "<init>"))
+        // A hosted class that is not constructible compiles its constructors as well: the
+        // server makes the object (`mixins::hosted_constructors`) and they run on it.
+        let constructor_runs = !plain.constructible.contains(&*class.this_class);
+        if (!is_static && !is_plain && !(hosted && (method.name != "<init>" || constructor_runs)))
             // `synchronized` stays: see `Monitorenter`.
             || method
                 .access_flags
@@ -3561,6 +3572,13 @@ fn array_test(
         (1, FieldType::Float) => Some(Element::Float as i64 + 1),
         (1, FieldType::Double) => Some(Element::Double as i64 + 1),
         (1, FieldType::Object(name)) if name.to_string() == "java/lang/Object" => {
+            Some(reference_tag)
+        }
+        // An array of a server class holds the server's objects, which the module cannot tell
+        // apart: as `Object[]`, any array of references fits.
+        // shortcut: such a cast never fails; check its elements on the server if a mod relies
+        // on that `ClassCastException`.
+        (1, FieldType::Object(name)) if plain.host_classes.contains(&name.to_string()) => {
             Some(reference_tag)
         }
         _ => None,
@@ -5836,9 +5854,14 @@ impl Emitter<'_> {
                     arguments.extend([status, arena]);
                     // On a mixed interface a server object's call goes to the table (or reports
                     // `UNSUPPORTED` without a slot); a module object's dispatches below.
+                    // So is a JDK interface's whose method has a slot on the server, as a
+                    // NeoForge `DeferredHolder` a mod keeps as its `Supplier`.
                     let mixed = matches!(opcode, Opcode::Invokeinterface(..))
                         .then(|| member_key(member))
-                        .filter(|key| plain.mixed.contains(&key.0));
+                        .filter(|key| {
+                            plain.mixed.contains(&key.0)
+                                || (key.0.starts_with("java/util/function/") && plain.host_slots.contains_key(key))
+                        });
                     let merged = mixed.as_ref().map(|key| {
                         let merged = b.create_block();
                         if returned != Kind::Void {
@@ -5853,11 +5876,14 @@ impl Emitter<'_> {
                         (merged, module, key.clone())
                     });
                     if let Some((merged, module, key)) = &merged {
+                        // An `Object` crosses as the server's, as `equals`'s argument does.
+                        let mut types = plain.wire_types();
+                        types.insert("java/lang/Object".to_owned());
                         let wired = plain
                             .host_slots
                             .get(key)
                             .copied()
-                            .zip(host::wires(&key.2, &plain.wire_types()));
+                            .zip(host::wires(&key.2, &types));
                         let value = if let Some((slot, (wires, wire))) = wired {
                             let values = &arguments[1..arguments.len() - 2];
                             let word = self.host_word(&mut b, slot, arguments[0], &wires, values, status, arena)?;
@@ -7565,6 +7591,8 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(CONFIG_ENUMS)?);
         }
+        // An `EnumMap`'s `forEach` and `putAll` are its tree's, which `map_put_all` rewrites.
+        mixins::enum_maps(&mut parsed);
         mixins::map_put_all(&mut parsed);
         mixins::enum_sets(&mut parsed);
         mixins::collection_calls(&mut parsed);
@@ -7676,7 +7704,10 @@ fn compile_woven(
         mixins::class_casts(&mut parsed, &host_classes);
         mixins::random_overrides(&mut parsed);
     }
-    let mut plain = plain_classes(&parsed, &host_classes, &server_mixins);
+    if neoforge {
+        mixins::hosted_constructors(&mut parsed, &host_classes, &server_mixins);
+    }
+    let mut plain = plain_classes(&parsed, &host_classes, &server_mixins, neoforge);
     plain.neoforge = neoforge;
     plain.subscribers = subscribers;
     emitter.string_id = plain.ids[strings::STRING];

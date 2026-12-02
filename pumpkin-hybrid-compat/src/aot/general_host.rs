@@ -202,6 +202,13 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         Opcode::Invokestatic(call) if foreign.contains(call.class_name.as_ref()) => {
             (super::member_key(call), HostOp::Static)
         }
+        // `new` of a hosted class whose constructor compiles: the server makes its object.
+        Opcode::Invokestatic(call)
+            if plain.hosted.contains(call.class_name.as_ref())
+                && call.name_and_type.name == super::mixins::HOSTED_NEW =>
+        {
+            (super::member_key(call), HostOp::Static)
+        }
         // The empty set Minecraft's `teleportTo` takes for its relative movements: the
         // server's, so a host class can receive it.
         Opcode::Invokestatic(call)
@@ -438,9 +445,14 @@ pub(super) fn host_interfaces(
                     continue;
                 };
                 // Pumpkin's own host checks what crosses for a server mixin, as for host classes.
+                // A hosted class's fields and the calls that make its object carry the
+                // module's objects, as a block's `Supplier`, which the server keeps for it.
+                let hosted_own = plain.hosted.contains(&key.0)
+                    && (key.1.starts_with("get.") || key.1.starts_with("set.") || key.1.starts_with("pumpkin$"));
                 let types = if plain.host_classes.contains(&key.0)
                     || key.0 == "java/util/Set"
                     || !plain.server_mixins.is_empty()
+                    || hosted_own
                 {
                     &types
                 } else {
@@ -470,12 +482,21 @@ pub(super) fn host_interfaces(
     // A server object's text, which `String.valueOf` and concatenation ask the server for, and
     // for a mod its `equals` and `hashCode`, which its maps and sets ask.
     if !plain.foreign.is_empty() {
-        let mut reserved = vec![("toString", "()Ljava/lang/String;")];
+        let reserved = vec![("toString", "()Ljava/lang/String;")];
+        let mut reserved: Vec<(&str, &str, &str)> =
+            reserved.into_iter().map(|(name, descriptor)| ("java/lang/Object", name, descriptor)).collect();
         if against_minecraft(&plain.host_classes) {
-            reserved.extend([("equals", "(Ljava/lang/Object;)Z"), ("hashCode", "()I")]);
+            reserved.extend([
+                ("java/lang/Object", "equals", "(Ljava/lang/Object;)Z"),
+                ("java/lang/Object", "hashCode", "()I"),
+                // A Minecraft enum's order, which a `TreeMap` of it asks.
+                ("java/lang/Comparable", "compareTo", "(Ljava/lang/Object;)I"),
+                // A NeoForge `DeferredHolder` a mod keeps as its `Supplier`.
+                ("java/util/function/Supplier", "get", "()Ljava/lang/Object;"),
+            ]);
         }
-        for (name, descriptor) in reserved {
-            let key = ("java/lang/Object".to_owned(), name.to_owned(), descriptor.to_owned());
+        for (class, name, descriptor) in reserved {
+            let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
             if !slots.contains_key(&key) {
                 let slot = slots.len();
                 slots.insert(key, slot);
@@ -756,11 +777,14 @@ pub(super) fn host_classes(
 }
 
 /// The JAR's classes whose superclass chain reaches a host class, and that declare no instance
-/// field: their objects are the server's.
+/// field: their objects are the server's. `fields_on_server`: one with instance fields is hosted
+/// too, the server keeping its fields (`get.` and `set.`), as for NeoForge's blocks and block
+/// entities, whose constructors `mixins::hosted_constructors` hands the server.
 pub(super) fn hosted_classes(
     parsed: &[ClassFile<'_>],
     host: &BTreeSet<String>,
     server_mixins: &BTreeSet<String>,
+    fields_on_server: bool,
 ) -> BTreeSet<String> {
     use cafebabe::FieldAccessFlags;
     // A server mixin is part of its target: its fields are the server's, kept on the object.
@@ -802,10 +826,11 @@ pub(super) fn hosted_classes(
             if !host.contains(&name)
                 && !hosted.contains(&name)
                 && (host.contains(parent) || hosted.contains(parent))
-                && class
-                    .fields
-                    .iter()
-                    .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC))
+                && (fields_on_server
+                    || class
+                        .fields
+                        .iter()
+                        .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC)))
             {
                 hosted.insert(name);
             }
@@ -818,7 +843,30 @@ pub(super) fn hosted_classes(
 
 /// The hosted classes whose every constructor is `super(arguments)`, in order: the server makes
 /// their objects with the superclass's constructor and keeps the class, whose methods compile.
+/// `chained`: a class that a hosted subclass which is not constructible extends is not either:
+/// its constructor runs compiled on the object the subclass's `pumpkin$new` makes.
 pub(super) fn constructible(
+    parsed: &[ClassFile<'_>],
+    hosted: &BTreeSet<String>,
+    chained: bool,
+) -> BTreeSet<String> {
+    let mut found = constructible_alone(parsed, hosted);
+    while chained {
+        let parents: BTreeSet<String> = parsed
+            .iter()
+            .filter(|class| hosted.contains(&*class.this_class) && !found.contains(&*class.this_class))
+            .filter_map(|class| class.super_class.as_deref().map(str::to_owned))
+            .collect();
+        let before = found.len();
+        found.retain(|class| !parents.contains(class));
+        if found.len() == before {
+            break;
+        }
+    }
+    found
+}
+
+fn constructible_alone(
     parsed: &[ClassFile<'_>],
     hosted: &BTreeSet<String>,
 ) -> BTreeSet<String> {

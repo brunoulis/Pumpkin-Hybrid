@@ -48,6 +48,18 @@ struct Entry {
 #[derive(Clone, Copy)]
 enum Made {
     Block(&'static Block),
+    /// A `BlockEntityType`, by its `block_entities` index.
+    BlockEntityType(usize),
+}
+
+/// Vanilla's `DyeColor`s, in ordinal order.
+pub(super) const DYE_COLORS: [&str; 16] = [
+    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan",
+    "purple", "blue", "brown", "green", "red", "black",
+];
+
+fn dye(ordinal: u8) -> i64 {
+    constant(Object::DyeColor(ordinal), |known| matches!(known, Object::DyeColor(other) if *other == ordinal))
 }
 
 static REGISTERS: Mutex<Vec<Register>> = Mutex::new(Vec::new());
@@ -111,10 +123,71 @@ impl Properties {
 
 static PROPERTIES: Mutex<Vec<Properties>> = Mutex::new(Vec::new());
 
-/// A `Block` a mod made, before FML registers it: its properties and class.
+/// A `Block` a mod made, before FML registers it: its properties and class, its state
+/// properties and default state, and the fields of its class, which the server keeps.
+#[derive(Clone, Default)]
 pub(super) struct ModBlock {
     properties: Properties,
     class: String,
+    state: Vec<(String, Vec<String>)>,
+    default_state: Vec<(String, String)>,
+    fields: std::collections::HashMap<String, i64>,
+}
+
+const BUILDER_DESCRIPTOR: &str = "(Lnet/minecraft/world/level/block/state/StateDefinition$Builder;)V";
+
+/// A `BooleanProperty` or `EnumProperty` as the module holds it.
+fn property(name: &str, values: &[&str]) -> i64 {
+    let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
+    let key = name.to_owned();
+    constant(Object::ModProperty(key.clone(), values.clone()), move |known| {
+        matches!(known, Object::ModProperty(other, same) if *other == key && *same == values)
+    })
+}
+
+/// A state value as the module gives it to `setValue`: a direction or a boolean.
+fn state_value(word: i64) -> Option<String> {
+    use pumpkin_hybrid_compat::aot::general_runtime::boolean;
+    if Some(word) == boolean(true) {
+        return Some("true".into());
+    }
+    if Some(word) == boolean(false) {
+        return Some("false".into());
+    }
+    match argument(word)? {
+        Object::Direction(side) => Some(format!("{side:?}").to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// `pumpkin$super(properties)` of a mod's block: vanilla's `Block` constructor, which keeps the
+/// properties and asks the class for its state properties (`createBlockStateDefinition`).
+fn construct_block(index: usize, properties: Properties) -> Option<i64> {
+    let class = {
+        let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let block = blocks.get_mut(index)?;
+        block.properties = properties;
+        block.class.clone()
+    };
+    let module = super::MODULE.get()?;
+    let exporters = module.exporters("createBlockStateDefinition", BUILDER_DESCRIPTOR);
+    // shortcut: the class itself, else the only class of the module that declares it; upgrade
+    // to the class's superclass chain when a mod has two block classes that declare it.
+    let declaring = exporters
+        .iter()
+        .find(|other| **other == class)
+        .or_else(|| (exporters.len() == 1).then(|| &exporters[0]));
+    if let Some(declaring) = declaring {
+        let words = [add(Object::ModBlock(index)), add(Object::StateBuilder(index))];
+        match module.call(declaring, "createBlockStateDefinition", BUILDER_DESCRIPTOR, &words) {
+            Ok((0, _)) => {}
+            other => {
+                warn(&format!("{class}.createBlockStateDefinition falló: {:?}", other.map(|(status, _)| status)));
+                return None;
+            }
+        }
+    }
+    Some(0)
 }
 
 static BLOCKS: Mutex<Vec<ModBlock>> = Mutex::new(Vec::new());
@@ -145,7 +218,10 @@ fn new_register(modid: String, registry: &'static str) -> i64 {
         entries: Vec::new(),
         active: false,
     });
-    add(Object::DeferredRegister(all.len() - 1))
+    // Mods keep registers and holders in statics: their handles last as long as the server.
+    let index = all.len() - 1;
+    drop(all);
+    constant(Object::DeferredRegister(index), move |known| matches!(known, Object::DeferredRegister(other) if *other == index))
 }
 
 fn push(register: usize, name: String, factory: Factory) -> Option<i64> {
@@ -159,7 +235,10 @@ fn push(register: usize, name: String, factory: Factory) -> Option<i64> {
     let entry = entries.len() - 1;
     // The register keeps the mod's lambdas until FML makes the entries.
     retain();
-    Some(add(Object::DeferredHolder(register, entry)))
+    drop(all);
+    Some(constant(Object::DeferredHolder(register, entry), move |known| {
+        matches!(known, Object::DeferredHolder(r, e) if *r == register && *e == entry)
+    }))
 }
 
 /// The slots of `DeferredRegister`, its holders and `BlockBehaviour.Properties`.
@@ -231,11 +310,14 @@ pub(super) fn serve(
             push(register, read_string(arguments[0])?, Factory::Supplier(arguments[1]))
         }
         // The holders: the registered object, and its key.
-        ("DeferredHolder" | "DeferredBlock" | "DeferredItem", "get" | "value") => {
+        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "Supplier", "get" | "value")
+            if matches!(this, Some(Object::DeferredHolder(..))) =>
+        {
             let Object::DeferredHolder(register, entry) = this? else { return Some(None) };
             let all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
             match all.get(register)?.entries.get(entry)?.made? {
                 Made::Block(block) => Some(super::block(block)),
+                Made::BlockEntityType(index) => Some(add(Object::ModBlockEntityType(index))),
             }
         }
         ("DeferredHolder" | "DeferredBlock" | "DeferredItem", "getId") => {
@@ -283,6 +365,11 @@ pub(super) fn serve(
                 ("randomTicks", _) => properties.random_ticks = true,
                 ("mapColor", _) => match argument(arguments[0]) {
                     Some(Object::MapColor(id)) => properties.map_color = id,
+                    // A dye's colour is its wool's.
+                    Some(Object::DyeColor(ordinal)) => {
+                        properties.map_color =
+                            Block::from_name(&format!("minecraft:{}_wool", DYE_COLORS[usize::from(ordinal)]))?.map_color;
+                    }
                     _ => return Some(None),
                 },
                 ("sound", _) => match argument(arguments[0]) {
@@ -305,6 +392,105 @@ pub(super) fn serve(
         }
         // A block is a `BlockBehaviour`, as vanilla's `Block` extends it.
         ("BlockBehaviour", "instanceof") => Some(i64::from(matches!(this, Some(Object::Block(_) | Object::ModBlock(_))))),
+        // `DyeColor`, a constant per colour; `TreeMap`s of the `EnumMap`s compare them.
+        ("DyeColor", field) if field.starts_with("static.") => {
+            let ordinal = DYE_COLORS.iter().position(|name| name.eq_ignore_ascii_case(&field[7..]))?;
+            Some(dye(u8::try_from(ordinal).ok()?))
+        }
+        ("DyeColor", "values") => {
+            Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&(0..16).map(dye).collect::<Vec<_>>()))
+        }
+        ("DyeColor", "instanceof") => Some(i64::from(matches!(this, Some(Object::DyeColor(_))))),
+        (_, "getName" | "getSerializedName" | "name" | "toString" | "ordinal" | "getId" | "compareTo")
+            if matches!(this, Some(Object::DyeColor(_))) =>
+        {
+            let Some(Object::DyeColor(ordinal)) = this else { return Some(None) };
+            match name {
+                "ordinal" | "getId" => Some(i64::from(ordinal)),
+                "compareTo" => match argument(arguments[0]) {
+                    Some(Object::DyeColor(other)) => Some(i64::from(ordinal) - i64::from(other)),
+                    _ => return Some(None),
+                },
+                "name" => Some(super::string_of(&DYE_COLORS[usize::from(ordinal)].to_ascii_uppercase())),
+                _ => Some(super::string_of(DYE_COLORS[usize::from(ordinal)])),
+            }
+        }
+        // A mod's block, which the server makes for its compiled constructor
+        // (`mixins::hosted_constructors`), and vanilla's `Block` constructor.
+        (_, "pumpkin$new") if descriptor.starts_with("()Lnet/minecraft/world/level/block/") && !descriptor.contains("/entity/") => {
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.push(ModBlock { class: full.to_owned(), ..ModBlock::default() });
+            Some(add(Object::ModBlock(blocks.len() - 1)))
+        }
+        (_, "pumpkin$super") if descriptor.starts_with("(Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)") => {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            construct_block(index, properties(first())?)
+        }
+        // The fields of a mod's block class.
+        (_, field) if field.starts_with("get.") && matches!(this, Some(Object::ModBlock(_))) => {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            Some(blocks.get(index)?.fields.get(&field[4..]).copied().unwrap_or(0))
+        }
+        (_, field) if field.starts_with("set.") && matches!(this, Some(Object::ModBlock(_))) => {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.get_mut(index)?.fields.insert(field[4..].to_owned(), arguments[0]);
+            Some(0)
+        }
+        // Its states, before it is registered.
+        ("BooleanProperty", "create") => Some(property(&read_string(arguments[0])?, &["true", "false"])),
+        ("HorizontalDirectionalBlock" | "BlockStateProperties", "static.FACING" | "static.HORIZONTAL_FACING") => {
+            Some(property("facing", &["north", "south", "west", "east"]))
+        }
+        ("StateDefinition$Builder", "add") => {
+            let Some(Object::StateBuilder(index)) = this else { return Some(None) };
+            let added: Vec<(String, Vec<String>)> = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[0])?
+                .into_iter()
+                .map(|word| match argument(word)? {
+                    Object::ModProperty(name, values) => Some((name, values)),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.get_mut(index)?.state.extend(added);
+            Some(add(Object::StateBuilder(index)))
+        }
+        (_, "defaultBlockState") if matches!(this, Some(Object::ModBlock(_))) => {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let block = blocks.get(index)?;
+            // `stateDefinition.any()` until a default is registered: each property's first value.
+            let values = block
+                .state
+                .iter()
+                .map(|(name, values)| {
+                    let value = block.default_state.iter().find(|(other, _)| other == name).map(|(_, value)| value.clone());
+                    (name.clone(), value.unwrap_or_else(|| values[0].clone()))
+                })
+                .collect();
+            Some(add(Object::ModState(index, values)))
+        }
+        ("BlockState" | "StateHolder" | "BlockBehaviour$BlockStateBase", "instanceof") if matches!(this, Some(Object::ModState(..))) => Some(1),
+        ("BlockState" | "StateHolder", "setValue") if matches!(this, Some(Object::ModState(..))) => {
+            let Some(Object::ModState(index, mut values)) = this else { return Some(None) };
+            let Some(Object::ModProperty(name, allowed)) = first() else { return Some(None) };
+            let value = state_value(arguments[1])?;
+            if !allowed.contains(&value) {
+                return Some(None);
+            }
+            let slot = values.iter_mut().find(|(other, _)| *other == name)?;
+            slot.1 = value;
+            Some(add(Object::ModState(index, values)))
+        }
+        (_, "registerDefaultState") if matches!(this, Some(Object::ModBlock(_))) => {
+            let (Some(Object::ModBlock(index)), Some(Object::ModState(_, values))) = (this, first()) else {
+                return Some(None);
+            };
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.get_mut(index)?.default_state = values;
+            Some(0)
+        }
         // `MapColor.WOOD` and the like, and `SoundType.WOOD`.
         ("MapColor", field) if field.starts_with("static.") => {
             let id = u8::try_from(MAP_COLORS.iter().position(|color| *color == &field[7..])?).ok()?;
@@ -332,7 +518,7 @@ pub(super) fn serve(
         {
             let properties = properties(first())?;
             let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.push(ModBlock { properties, class: full.to_owned() });
+            blocks.push(ModBlock { properties, class: full.to_owned(), ..ModBlock::default() });
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         _ => return None,
@@ -356,7 +542,7 @@ pub(super) fn register_all(module: &GeneralModule, jar: &PathBuf) -> Result<(), 
         })
         .collect();
     let mut content = FabricContent::default();
-    for registry in ["minecraft:block", "minecraft:item"] {
+    for registry in ["minecraft:block", "minecraft:item", "minecraft:block_entity_type"] {
         for (register, entry, _, modid, name) in pending.iter().filter(|pending| pending.2 == registry) {
             let factory = {
                 let all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -386,6 +572,13 @@ pub(super) fn register_all(module: &GeneralModule, jar: &PathBuf) -> Result<(), 
                         block_name: true,
                     });
                 }
+                // A block register's `register(name, supplier)`: the supplier makes the block.
+                Factory::Supplier(supplier) if registry == "minecraft:block" => {
+                    let block = make_supplied(module, supplier).ok_or_else(|| format!("{key}: el bloque no se pudo crear"))?;
+                    content.blocks.push(block.into_content(&key, module));
+                }
+                // Block entity types follow the blocks they name: below.
+                Factory::Supplier(_) if registry == "minecraft:block_entity_type" => {}
                 Factory::Supplier(_) => warn(&format!("{key}: registro {registry} sin modelo")),
             }
         }
@@ -401,7 +594,83 @@ pub(super) fn register_all(module: &GeneralModule, jar: &PathBuf) -> Result<(), 
             entry.made = Block::from_name(&format!("{}:{}", register.modid, entry.name)).map(Made::Block);
         }
     }
+    drop(all);
+    // Then the block entity types, whose suppliers name the registered blocks.
+    for (register, entry, registry, modid, name) in &pending {
+        if *registry != "minecraft:block_entity_type" {
+            continue;
+        }
+        let key = format!("{modid}:{name}");
+        let supplier = match REGISTERS.lock().unwrap_or_else(PoisonError::into_inner)[*register].entries[*entry].factory {
+            Factory::Supplier(supplier) => supplier,
+            _ => continue,
+        };
+        let made = module
+            .in_permanent_arena(|| {
+                super::together(|| match module.run_lambda(supplier, &[])? {
+                    Ok((0, made)) => match argument(made)? {
+                        Object::ModBlockEntityType(index) => Some(index),
+                        _ => None,
+                    },
+                    other => {
+                        warn(&format!("{key}: el tipo de entidad de bloque falló: {:?}", other.map(|(status, _)| status)));
+                        None
+                    }
+                })
+            })
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("{key}: el tipo de entidad de bloque no se pudo crear"))?;
+        super::block_entities::register_type(made, &key).ok_or_else(|| format!("{key}: tipo sin registrar"))?;
+        REGISTERS.lock().unwrap_or_else(PoisonError::into_inner)[*register].entries[*entry].made = Some(Made::BlockEntityType(made));
+    }
     Ok(())
+}
+
+/// The block a supplier makes, in the permanent arena.
+fn make_supplied(module: &GeneralModule, supplier: i64) -> Option<ModBlock> {
+    module
+        .in_permanent_arena(|| {
+            super::together(|| match module.run_lambda(supplier, &[])? {
+                Ok((0, made)) => mod_block(made),
+                other => {
+                    warn(&format!("DeferredRegister: el bloque falló: {:?}", other.map(|(status, _)| status)));
+                    None
+                }
+            })
+        })
+        .ok()
+        .flatten()
+        .map(with_light(module))
+}
+
+/// The registered copy of a `ModBlock` the module made.
+fn mod_block(word: i64) -> Option<ModBlock> {
+    match argument(word)? {
+        Object::ModBlock(index) => {
+            let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let block = blocks.get(index)?;
+            Some(block.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The light of the default state, which the mod's function gives.
+fn with_light(module: &GeneralModule) -> impl Fn(ModBlock) -> ModBlock + '_ {
+    move |mut made| {
+        if let Some(function) = made.properties.luminance {
+            let light = module
+                .in_permanent_arena(|| super::together(|| module.run_lambda(function, &[0])))
+                .ok()
+                .flatten()
+                .and_then(Result::ok)
+                .filter(|(status, _)| *status == 0)
+                .map_or(0, |(_, light)| light);
+            made.properties.luminance = Some(light.clamp(0, 15));
+        }
+        made
+    }
 }
 
 /// The block an entry's function makes of its properties, in the permanent arena.
@@ -424,7 +693,7 @@ fn make_block(module: &GeneralModule, function: i64, properties: Option<i64>) ->
                 let block = if function == 0 {
                     let properties = self::properties(argument(properties))?;
                     let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-                    blocks.push(ModBlock { properties, class: "net/minecraft/world/level/block/Block".into() });
+                    blocks.push(ModBlock { properties, class: "net/minecraft/world/level/block/Block".into(), ..ModBlock::default() });
                     add(Object::ModBlock(blocks.len() - 1))
                 } else {
                     match module.run_lambda(function, &[properties])? {
@@ -435,31 +704,12 @@ fn make_block(module: &GeneralModule, function: i64, properties: Option<i64>) ->
                         }
                     }
                 };
-                match argument(block)? {
-                    Object::ModBlock(index) => {
-                        let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-                        let block = blocks.get(index)?;
-                        Some(ModBlock { properties: block.properties.clone(), class: block.class.clone() })
-                    }
-                    _ => None,
-                }
+                mod_block(block)
             })
         })
         .ok()
         .flatten()?;
-    // The light of the default state, which the mod's function gives.
-    let mut made = made;
-    if let Some(function) = made.properties.luminance {
-        let light = module
-            .in_permanent_arena(|| super::together(|| module.run_lambda(function, &[0])))
-            .ok()
-            .flatten()
-            .and_then(Result::ok)
-            .filter(|(status, _)| *status == 0)
-            .map_or(0, |(_, light)| light);
-        made.properties.luminance = Some(light.clamp(0, 15));
-    }
-    Some(made)
+    Some(with_light(module)(made))
 }
 
 impl ModBlock {
@@ -482,6 +732,8 @@ impl ModBlock {
             speed_factor: properties.speed_factor,
             jump_factor: properties.jump_factor,
             luminance: u8::try_from(properties.luminance.unwrap_or(0)).unwrap_or(0),
+            properties: self.state,
+            default_state: self.default_state,
         }
     }
 }

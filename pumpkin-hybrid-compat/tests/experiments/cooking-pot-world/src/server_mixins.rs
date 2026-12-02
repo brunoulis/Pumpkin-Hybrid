@@ -83,6 +83,7 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod block_entities;
 mod deferred;
 mod neoforge;
 mod saved_data;
@@ -506,6 +507,25 @@ enum Object {
     MapColor(u8),
     SoundType(&'static str),
     ColorCollection(String),
+    /// A `DyeColor`, by its ordinal in `deferred::DYE_COLORS`.
+    DyeColor(u8),
+    /// A state `Property` of a mod's block: its name and values in order.
+    ModProperty(String, Vec<String>),
+    /// The `StateDefinition.Builder` of a mod's block, by its `deferred::BLOCKS` index.
+    StateBuilder(usize),
+    /// A state of a mod's block before it is registered: its values.
+    ModState(usize, Vec<(String, String)>),
+    /// A mod's `BlockEntityType` and block entity, by their `deferred` indices.
+    ModBlockEntityType(usize),
+    ModBlockEntity(usize),
+    /// A `Codec` the host models (`deferred::CodecModel`), a `Dynamic` of an NBT value, and the
+    /// value a `DataResult` holds (`None` for an error).
+    ModCodec(usize),
+    Dynamic(pumpkin_nbt::tag::NbtTag),
+    ModDataResult(Option<Box<Object>>),
+    /// The `ValueInput` a block entity loads from and the `ValueOutput` it saves to.
+    ValueInput(pumpkin_nbt::compound::NbtCompound),
+    ValueOutput(usize),
     /// Forge's `EventBus` of an event class, in a mod's bus group or the game's (`None`).
     ForgeBus(Option<usize>, Arc<str>),
     /// An `EquipmentSlot` by vanilla's constant name.
@@ -1406,6 +1426,11 @@ impl WireHooks for Wire {
 /// Loads the general module of a JAR whose mixins target Minecraft's classes and installs the
 /// engine's hooks for them.
 /// Collective's initializer, which Fabric runs before the mods that depend on it.
+/// The block entity types the NeoForge mods' `DeferredRegister`s made, for Pumpkin's registry.
+pub(super) fn mod_block_entities() -> Vec<pumpkin_core::block::entities::DynamicBlockEntityRegistration> {
+    block_entities::take_block_entities()
+}
+
 pub(super) fn install_collective() -> Result<()> {
     collective::install_from_mods()
 }
@@ -1833,6 +1858,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         return Some(answer);
     }
     if let Some(answer) = deferred::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = block_entities::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
         return answer;
     }
     // Only NeoForge serves its events: their getters skip the stages before it.
