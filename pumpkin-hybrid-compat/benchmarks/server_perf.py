@@ -57,7 +57,7 @@ else:
     if os.environ.get("TICKS"):
         shutil.copy2(os.environ["TICKS"], folder / "plugins")
     (folder / "pumpkin.toml").write_text(
-        f'seed = "20261119"\ndefault_gamemode = "Creative"\n\n[mods]\nloader = "{loader}"\n'
+        f'seed = "20261119"\ndefault_gamemode = "Creative"\ndefault_difficulty = "{DIFFICULTY.capitalize()}"\n\n[mods]\nloader = "{loader}"\n'
         "\n[networking.java]\nview_distance = 5\nsimulation_distance = 5\n"
         + ("\n[plugins]\nverify_signatures = false\n" if os.environ.get("TICKS") else ""))
     command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
@@ -110,9 +110,6 @@ for phase in starts:
     began = time.monotonic()
     with launch(command, folder, log) as server:
         wait_for(server, log, ready, 600)
-        if mode == "pumpkin":
-            # Pumpkin creates the world at Normal whatever `default_difficulty` says.
-            send(server, f"difficulty {DIFFICULTY}")
         if phase == "measure":
             result["startup_s"] = round(time.monotonic() - began, 1)
             time.sleep(10)

@@ -383,7 +383,7 @@ En las aperturas en frío Pumpkin tardó de 2,16 a 2,24 ms por tick. Con dos jug
 
 ## Pumpkin frente a Paper y NeoForge (02-12-2026)
 
-`benchmarks/server_perf.py` arranca Paper 26.3 build 205, NeoForge 26.3.0.113 o Pumpkin con el host optimizado (`[profile.perf]`). Todos usan semilla 20261119, modo creativo y distancias de visión y simulación de 5. Mide arranque, RSS y CPU en reposo, y luego con un cliente Fabric 26.3 quieto, tras 20 s de asentamiento. Termina con `tick query`. `DIFFICULTY` elige `peaceful` (por defecto) o `normal`. Pumpkin crea el mundo en Normal aunque `pumpkin.toml` diga otra cosa, porque `default_difficulty` no se aplica al crearlo. Por eso el banco le manda `difficulty` por consola al arrancar. Escenarios:
+`benchmarks/server_perf.py` arranca Paper 26.3 build 205, NeoForge 26.3.0.113 o Pumpkin con el host optimizado (`[profile.perf]`). Todos usan semilla 20261119, modo creativo y distancias de visión y simulación de 5. Mide arranque, RSS y CPU en reposo, y luego con un cliente Fabric 26.3 quieto, tras 20 s de asentamiento. Termina con `tick query`. `DIFFICULTY` elige `peaceful` (por defecto) o `normal`. Para Pumpkin la escribe como `default_difficulty` en `pumpkin.toml`. Pumpkin creaba todos los mundos en Normal y no aplicaba ese valor, así que un servidor «pacífico» simulaba monstruos. El host lo aplica ahora en cada arranque, como el servidor dedicado de vanilla con `server.properties` (ver más abajo). Escenarios:
 - **Plugins**: BetterWarps, JoinMessage, TPSpawn, PuddingAPI y Missing Colors.
 - **Mods**: Collective, FallingTree y Villager Names.
 
@@ -448,3 +448,9 @@ Las dos primeras filas y las dos últimas son dos tandas distintas; cada una com
 
 - **mimalloc** (`--features mimalloc`) acorta el tick con monstruos un 10 %, pero duplica la memoria con un jugador: de 225 a 460 MiB, y de 110 a 140 MiB en reposo. Con `MIMALLOC_PURGE_DELAY=0` la memoria baja a 389 MiB, pero se pierde la ganancia (media de 2,81 ms). Sin páginas grandes ni reserva anticipada no baja (456 MiB). Como la memoria es la mayor ventaja de Pumpkin frente a los servidores Java, la opción existe pero queda desactivada.
 - **LTO thin con 16 unidades** (`--profile perf-lto`) da como mucho un 4–8 % en el P50 con monstruos, dentro del ruido entre rondas, y nada en pacífico. No cambia la memoria. Tarda 35 minutos en compilar con un trabajo, frente a 10–12 del perfil `perf` incremental. El release de upstream usa LTO completo con una unidad, que no cabe en la máquina de 15 GiB.
+
+### Dificultad por defecto
+
+Pumpkin crea cada mundo en Normal y solo lee `default_difficulty` en su hub de gestión. El servidor dedicado de vanilla, en cambio, aplica la `difficulty` de `server.properties` en cada arranque (`forceDifficulty`), aunque `/difficulty` la haya cambiado. El host hace ahora lo mismo con `default_difficulty` justo después de construir el servidor (`force_difficulty` en `serve.rs`), sin parchear el motor. En hardcore no hace nada, porque Pumpkin ya fuerza Difícil y lo bloquea al cargar el mundo. El ticker ya está en marcha y escribe en el mismo `LevelData` (identificadores de mapa, comerciante ambulante), así que el cambio se hace con `rcu`, que reintenta si otro hilo escribió entre medias, en lugar de leer, clonar y guardar.
+
+Con `default_difficulty = "Peaceful"` el `level.dat` queda en 0 y el P50 por tick es de 1,39 ms. Con `"Normal"` queda en 2 y el P50 es de 2,60 ms. Las dos cifras coinciden con las mediciones anteriores, que ponían la dificultad por consola.

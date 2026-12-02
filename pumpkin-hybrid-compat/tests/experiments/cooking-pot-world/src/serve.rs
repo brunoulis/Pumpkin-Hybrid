@@ -493,6 +493,7 @@ pub async fn run(
         true,
     )
     .await?;
+    force_difficulty(&app.server);
     if has_bukkit {
         announcements.register(&app.server);
     }
@@ -514,6 +515,29 @@ pub async fn run(
     app.start().await;
     super::server_mixins::server_stopped(&server);
     Ok(())
+}
+
+/// Vanilla's dedicated server applies `difficulty` from its properties on every start
+/// (`forceDifficulty`). Pumpkin creates every world at Normal and only reads `default_difficulty`
+/// in its management hub, so a "peaceful" server ticked monsters. Hardcore is left alone: Pumpkin
+/// already forced Hard and locked it when it loaded the world.
+fn force_difficulty(server: &pumpkin_core::server::Server) {
+    if server.basic_config.hardcore {
+        return;
+    }
+    let difficulty = server.basic_config.default_difficulty;
+    let worlds = server.worlds.load();
+    // The ticker already runs and updates the same `LevelData` (map ids, the wandering trader),
+    // so a compare-and-retry `rcu`, never load-clone-store, which could drop its update.
+    for info in
+        std::iter::once(&server.level_info).chain(worlds.iter().map(|world| &world.level_info))
+    {
+        info.rcu(|current| {
+            let mut next = (**current).clone();
+            next.difficulty = difficulty;
+            next
+        });
+    }
 }
 
 fn seed_demo(
