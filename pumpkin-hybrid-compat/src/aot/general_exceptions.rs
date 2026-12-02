@@ -180,12 +180,15 @@ pub(super) enum ThrowableCall {
     /// shortcut: checks its argument as the JDK does but keeps nothing, since no compiled
     /// method reads `getSuppressed`; store the list when one does.
     AddSuppressed,
+    /// shortcut: prints nothing, as the server's log does not get the JVM's standard error;
+    /// print the trace when a proof compares the log.
+    PrintStackTrace,
 }
 
 impl ThrowableCall {
     pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
         match self {
-            Self::Init => (&[], Kind::Void),
+            Self::Init | Self::PrintStackTrace => (&[], Kind::Void),
             Self::InitMessage | Self::InitCause => (&[Kind::Ref], Kind::Void),
             Self::InitMessageCause => (&[Kind::Ref, Kind::Ref], Kind::Void),
             Self::GetMessage | Self::GetCause => (&[], Kind::Ref),
@@ -220,6 +223,7 @@ pub(super) fn throwable_call(
         ("getMessage", "()Ljava/lang/String;") => ThrowableCall::GetMessage,
         ("getCause", "()Ljava/lang/Throwable;") => ThrowableCall::GetCause,
         ("addSuppressed", "(Ljava/lang/Throwable;)V") => ThrowableCall::AddSuppressed,
+        ("printStackTrace", "()V") => ThrowableCall::PrintStackTrace,
         _ => return None,
     };
     let overridden = plain
@@ -244,7 +248,7 @@ impl Emitter<'_> {
         super::null_check(b, status, result, this);
         let flags = MemFlagsData::new;
         match call {
-            ThrowableCall::Init => {}
+            ThrowableCall::Init | ThrowableCall::PrintStackTrace => {}
             ThrowableCall::InitMessage => {
                 b.ins().store(flags(), arguments[0], this, MESSAGE);
             }

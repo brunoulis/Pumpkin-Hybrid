@@ -1,6 +1,10 @@
 mod announcement;
+mod plugin;
+mod yaml;
 
 pub use announcement::BukkitAnnouncement;
+pub use yaml::{Yaml as BukkitYaml, java_double};
+pub use plugin::{CommandSpec, PermissionDefault, PermissionSpec, PluginDescriptor, load_order as bukkit_load_order, plugin_resource};
 
 use super::{
     bytecode::{code_body, matches_member, read_entry},

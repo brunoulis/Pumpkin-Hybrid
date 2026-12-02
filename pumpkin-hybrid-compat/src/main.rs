@@ -278,6 +278,9 @@ fn execute() -> Result<()> {
             for jar in plan.neoforge_code {
                 process.arg(fml).arg(jar);
             }
+            for jar in plan.bukkit_code {
+                process.arg("--bukkit-code").arg(jar);
+            }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);
             return Err(process.exec().into());
@@ -288,6 +291,7 @@ fn execute() -> Result<()> {
             let (fml, jars) = match jars {
                 ["--neoforge", rest @ ..] => (Some(aot::Fml::NeoForge), rest),
                 ["--forge", rest @ ..] => (Some(aot::Fml::Forge), rest),
+                ["--bukkit", rest @ ..] => (Some(aot::Fml::Bukkit), rest),
                 _ => (None, jars),
             };
             let jars: Vec<&Path> = jars.iter().map(Path::new).collect();

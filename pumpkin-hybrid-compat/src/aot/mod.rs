@@ -27,6 +27,7 @@ mod solid_fuel;
 mod world_spawn;
 
 pub use bukkit::{
+    BukkitYaml, java_double, CommandSpec, PermissionDefault, PermissionSpec, PluginDescriptor, bukkit_load_order, plugin_resource,
     BukkitAnnouncement, BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit,
     inspect_bukkit, prepare_bukkit,
 };
@@ -40,7 +41,7 @@ pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
 pub use general::{
-    ENTRY_RUNNER, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, Fml,
+    BUKKIT_PLATFORM, BUKKIT_PRIORITIES, ENTRY_RUNNER, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, Fml,
     NEOFORGE_RUNNER_DESCRIPTOR, NeoForgeMod, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR, Subscriber,
     neoforge_mods, neoforge_subscribers,
 };
@@ -351,6 +352,7 @@ pub fn general_cached_group(
     match fml {
         Some(general::Fml::NeoForge) => options.push("neoforge"),
         Some(general::Fml::Forge) => options.push("forge"),
+        Some(general::Fml::Bukkit) => options.push("bukkit"),
         None => {}
     }
     let identity = general_identity(jars, &options)?;

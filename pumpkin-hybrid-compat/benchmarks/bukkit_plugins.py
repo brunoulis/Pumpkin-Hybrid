@@ -1,0 +1,125 @@
+"""Bukkit, Spigot and Paper plugins with a real Fabric 26.3 client: Paper 26.3 build 205 vs
+Pumpkin, which runs the plugins compiled whole.
+
+bukkit_plugins.py paper|pumpkin|compare <trial> <.local> <scenario>; env PLUGINS (a folder of
+plugin JARs), PAPER (Paper's server folder, with `libraries`, `versions` and `cache`), PAPER_JAR
+(Paper's launcher JAR),
+HOST_BIN, COMPAT_BIN. The trial holds client.sh and fet-probe.jar
+(tests/fixtures/fet-client-probe). A scenario is a list of boots; each boot runs its steps with
+the player connected:
+- ("as", line): the player sends the command; the result is the chat lines it got.
+- ("console", line): the console runs it.
+- ("pos",): the player's block position, read with `data get`.
+- ("sleep", seconds).
+After the last boot the result also has the text of the files the plugins wrote.
+"""
+from pathlib import Path
+import json, math, os, re, shutil, sys, time
+from idle import ANSI, send, wait_for
+from tin_networks import launch, launch_client, response, free_port
+
+PLAYER = "PumpkinBench"
+SCENARIOS = {
+    # BetterWarps 3.1: commands with permissions and messages, warps.yml, teleports.
+    "betterwarps": [
+        [
+            ("as", "setwarp home"),
+            ("console", f"op {PLAYER}"),
+            ("console", f"gamemode spectator {PLAYER}"),
+            ("console", f"tp {PLAYER} 20.5 120 20.5 90 0"),
+            ("sleep", 2),
+            ("as", "setwarp"),
+            ("as", "setwarp home"),
+            ("console", f"tp {PLAYER} 40.5 130 40.5 0 0"),
+            ("sleep", 2),
+            ("as", "warp home"),
+            ("pos",),
+            ("as", "warp nowhere"),
+            ("as", "setwarp spot"),
+            ("as", "delwarp home"),
+            ("as", "warp home"),
+        ],
+        [
+            ("console", f"tp {PLAYER} 10.5 140 10.5 0 0"),
+            ("sleep", 2),
+            ("as", "warp spot"),
+            ("pos",),
+        ],
+    ],
+}
+
+mode, root, runtime = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+scenario = sys.argv[4]
+if mode == "compare":
+    n = json.loads((root / f"paper-{scenario}" / "result.json").read_text())
+    p = json.loads((root / f"pumpkin-{scenario}" / "result.json").read_text())
+    print(f"{sum(n[k] == p.get(k) for k in n)}/{len(n)} iguales")
+    for key in n:
+        if n[key] != p.get(key):
+            print("DIFF", key, "|", n[key], "|", p.get(key))
+    sys.exit()
+
+folder = root / f"{mode}-{scenario}"
+(folder / "plugins").mkdir(parents=True)
+for jar in sorted(Path(os.environ["PLUGINS"]).glob("*.jar")):
+    shutil.copy2(jar, folder / "plugins")
+port = free_port()
+if mode == "paper":
+    paper = Path(os.environ["PAPER"])
+    for entry in ("libraries", "versions", "cache"):
+        (folder / entry).symlink_to(paper / entry)
+    (folder / "eula.txt").write_text("eula=true\n")
+    command = [str(runtime / "java25/bin/java"), "-Xmx2G", "-Dterminal.ansi=false", "-jar",
+               os.environ["PAPER_JAR"], "--nogui"]
+else:
+    (folder / "pumpkin.toml").write_text('seed = "20261119"\n')
+    command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
+(folder / "server.properties").write_text(
+    f"server-port={port}\nonline-mode=false\ndifficulty=peaceful\nspawn-protection=0\n"
+    "level-seed=20261119\nmax-tick-time=-1\npause-when-empty-seconds=-1\nwhite-list=false\n"
+    "enforce-whitelist=false\n")
+
+result = {}
+for boot, steps in enumerate(SCENARIOS[scenario]):
+    log = folder / f"boot{boot}.log"
+    with launch(command, folder, log) as server:
+        if mode == "paper":
+            wait_for(server, log, lambda r: "Done (" in r and "For help, type" in r, 300)
+        else:
+            wait_for(server, log, lambda r: "FABRIC_EXPERIMENT_READY" in r, 300)
+        client_dir = folder / f"client{boot}"
+        with launch_client(root / "client.sh", port, PLAYER, client_dir, False) as (client, output):
+            wait_for(client, output, lambda t: "FET_READY" in t, 300)
+            time.sleep(6)
+            for at, step in enumerate(steps):
+                key = f"{boot}.{at:02} {' '.join(map(str, step))}"
+                if step[0] == "as":
+                    offset = output.stat().st_size
+                    (client_dir / "game/fet.action").write_text(f"command {step[1]}")
+                    wait_for(client, output, lambda t: "FET_SENT" in t, 60, offset)
+                    time.sleep(2.5)
+                    text = output.read_bytes()[offset:].decode(errors="replace")
+                    result[key] = re.findall(r"FET_CHAT (.*)", text)
+                elif step[0] == "console":
+                    send(server, step[1])
+                elif step[0] == "sleep":
+                    time.sleep(step[1])
+                elif step[0] == "pos":
+                    found = response(server, log, f"data get entity {PLAYER} Pos",
+                                     r"entity data: \[([^\]]*)\]", 30)
+                    turn = response(server, log, f"data get entity {PLAYER} Rotation",
+                                    r"entity data: \[([^\]]*)\]", 30)
+                    result[key] = [round(float(value.strip().rstrip("df")), 2) for value in
+                                   ANSI.sub("", found.group(1) + "," + turn.group(1)).split(",")]
+        time.sleep(2)
+        send(server, "stop")
+        server.wait(timeout=300)
+
+result["files"] = {
+    str(path.relative_to(folder)): path.read_text(errors="replace")
+    for path in sorted((folder / "plugins").rglob("*"))
+    if path.is_file() and path.suffix in (".yml", ".yaml", ".json", ".txt")
+    and path.relative_to(folder / "plugins").parts[0] not in ("bStats", "spark", ".paper-remapped")
+}
+print(mode, json.dumps(result, indent=1), flush=True)
+(folder / "result.json").write_text(json.dumps(result, indent=1))

@@ -30,6 +30,8 @@ pub(super) fn configured(resources: &HashMap<String, String>, fml: Option<Fml>) 
     let configs = match fml {
         Some(Fml::NeoForge) => neoforge_configs(resources),
         Some(Fml::Forge) => forge_configs(resources),
+        // A plugin has no mixins.
+        Some(Fml::Bukkit) => Vec::new(),
         None => fabric_configs(resources),
     };
     let mut classes = Vec::new();
@@ -76,10 +78,13 @@ fn fabric_configs(resources: &HashMap<String, String>) -> Vec<String> {
 }
 
 /// The FML loader an instance runs its mods on: they come from their `@Mod` classes and buses.
+/// `Bukkit`: the JARs are Bukkit, Spigot or Paper plugins, which come from the `main` class
+/// of their `plugin.yml` and register their listeners with `@EventHandler`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fml {
     NeoForge,
     Forge,
+    Bukkit,
 }
 
 /// Forge's mixin configurations: the `MixinConfigs` attribute of the JAR's manifest.
@@ -1340,10 +1345,16 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
 /// NeoForge's mod class annotation and the event bus's listener annotation.
 /// The `@Mod` annotations of NeoForge's and Forge's FML, and their `@SubscribeEvent`s.
 const FML_MODS: [&str; 2] = ["Lnet/neoforged/fml/common/Mod;", "Lnet/minecraftforge/fml/common/Mod;"];
-const SUBSCRIBE_EVENTS: [&str; 2] = [
+const SUBSCRIBE_EVENTS: [&str; 3] = [
     "Lnet/neoforged/bus/api/SubscribeEvent;",
     "Lnet/minecraftforge/eventbus/api/listener/SubscribeEvent;",
+    BUKKIT_HANDLER,
 ];
+/// Bukkit's listener annotation, whose `priority` is a `BUKKIT_PRIORITIES` constant and whose
+/// `ignoreCancelled` skips a cancelled event.
+const BUKKIT_HANDLER: &str = "Lorg/bukkit/event/EventHandler;";
+/// Bukkit's `EventPriority` constants, in the order their listeners run.
+pub const BUKKIT_PRIORITIES: [&str; 6] = ["LOWEST", "LOW", "NORMAL", "HIGH", "HIGHEST", "MONITOR"];
 /// What FML hands a `@Mod` constructor, in the order `NEOFORGE_RUNNER_DESCRIPTOR` takes them:
 /// NeoForge's mod bus, container and side, and Forge's loading context.
 const NEOFORGE_ARGUMENTS: [&str; 4] = [
@@ -1381,6 +1392,9 @@ pub struct Subscriber {
 
 /// The `@Mod` classes of `fml`'s loader the server runs: not those of `dist = CLIENT` only.
 pub(super) fn neoforge_mods(parsed: &[ClassFile<'_>], fml: Fml) -> Vec<NeoForgeMod> {
+    if fml == Fml::Bukkit {
+        return Vec::new();
+    }
     let wanted = FML_MODS[usize::from(fml == Fml::Forge)];
     parsed
         .iter()
@@ -1415,6 +1429,28 @@ pub(super) fn subscribers(parsed: &[ClassFile<'_>]) -> Vec<Subscriber> {
             };
             // NeoForge's `EventPriority` constant, or Forge's `Priority` byte (127 HIGHEST,
             // 64 HIGH, 0 NORMAL, -64 LOW, -127 LOWEST and -128 MONITOR, the last).
+            // Bukkit's: its index in `BUKKIT_PRIORITIES`, and `ignoreCancelled`.
+            if annotation.type_descriptor.to_string() == BUKKIT_HANDLER {
+                let priority = match element(annotation, "priority") {
+                    Some(AnnotationElementValue::EnumConstant { const_name, .. }) => BUKKIT_PRIORITIES
+                        .iter()
+                        .position(|name| *name == const_name)
+                        .unwrap_or(2),
+                    _ => 2,
+                };
+                found.push(Subscriber {
+                    class: class.this_class.to_string(),
+                    name: method.name.to_string(),
+                    descriptor: method.descriptor.to_string(),
+                    is_static: method.access_flags.contains(MethodAccessFlags::STATIC),
+                    priority,
+                    receive_canceled: !matches!(
+                        element(annotation, "ignoreCancelled"),
+                        Some(AnnotationElementValue::BooleanConstant(1))
+                    ),
+                });
+                continue;
+            }
             let priority = match element(annotation, "priority") {
                 Some(AnnotationElementValue::EnumConstant { const_name, .. }) => EVENT_PRIORITIES
                     .iter()

@@ -425,6 +425,11 @@ pub async fn run(
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }
+    // Bukkit plugins compiled whole, after the mods, in their load order.
+    for loader in super::server_mixins::bukkit::loaders() {
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
     if let Some(loader) = super::midnight::loader() {
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));

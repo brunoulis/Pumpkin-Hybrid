@@ -43,6 +43,8 @@ struct Runtime {
     /// `java.util.ArrayList`'s and `java.lang.Double`'s class ids, 0 when the module has none.
     list_id: i64,
     double_id: i64,
+    /// `java.lang.Float`'s, 0 when the module has none.
+    float_id: i64,
     /// The immutable lists' class ids (`List.of`, `Arrays.asList`), laid out as `ArrayList`.
     other_list_ids: [i64; 4],
     /// The module's count of `<clinit>`s running, or null for a module without one.
@@ -88,9 +90,42 @@ pub fn retain() {
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
 const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 
-// shortcut: one general module with host slots per process, the one the server installs first;
-// a second one would need its own trampolines.
+/// The first module with host slots the server loads; each later one (a Bukkit plugin module
+/// beside the mods') gets its own, leaked for the process's life.
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+thread_local! {
+    /// The runtime of the module that runs on this thread, or whose words the server builds:
+    /// set by its calls and arenas, the first module's otherwise. Per thread, so no lock.
+    static CURRENT: Cell<*const Runtime> = const { Cell::new(std::ptr::null()) };
+}
+
+/// The runtime of the module this thread works for (`CURRENT`).
+fn runtime() -> Option<&'static Runtime> {
+    let current = CURRENT.with(Cell::get);
+    if current.is_null() {
+        RUNTIME.get()
+    } else {
+        // SAFETY: `CURRENT` only holds runtimes that live for the process (`RUNTIME` or leaked).
+        Some(unsafe { &*current })
+    }
+}
+
+/// Makes `runtime` the thread's for the guard's life, then gives back the one before.
+struct Enter(*const Runtime);
+
+impl Enter {
+    fn new(runtime: Option<&'static Runtime>) -> Self {
+        let next = runtime.map_or(std::ptr::null(), std::ptr::from_ref);
+        Self(CURRENT.with(|current| current.replace(next)))
+    }
+}
+
+impl Drop for Enter {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.set(self.0));
+    }
+}
 
 /// A loaded general module.
 pub struct GeneralModule {
@@ -100,6 +135,8 @@ pub struct GeneralModule {
     lambdas: HashMap<i64, ((String, String, String), usize)>,
     /// Each class id's name (`classes.tsv`).
     classes: HashMap<i64, String>,
+    /// Its runtime, when it has host slots.
+    runtime: Option<&'static Runtime>,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -149,6 +186,7 @@ impl GeneralModule {
             // SAFETY: the table has one word per slot of `host.tsv`.
             unsafe { table.add(index).write(function) };
         }
+        let mut runtime = None;
         if !slots.is_empty() {
             let classes = tsv(&directory.join("classes.tsv"))?;
             let class_id = |class: &str| {
@@ -177,8 +215,7 @@ impl GeneralModule {
                     .get::<*const u8>(b"pumpkin_aot_box_Z")
                     .map_or(0, |symbol| *symbol as usize)
             };
-            RUNTIME
-                .set(Runtime {
+            let made = Runtime {
                     slots,
                     string_id,
                     foreign_id,
@@ -189,6 +226,7 @@ impl GeneralModule {
                     boolean_cache,
                     list_id,
                     double_id,
+                    float_id: class_id("java/lang/Float"),
                     other_list_ids: super::general::collections::OTHER_LISTS.map(class_id),
                     // SAFETY: the module exports the counter's eight bytes under this name.
                     initializing: unsafe {
@@ -200,8 +238,12 @@ impl GeneralModule {
                     depths: [&b"pumpkin_aot_depth"[..], b"pumpkin_aot_string_depth"].map(|name| unsafe {
                         library.get::<*const u8>(name).map_or(0, |symbol| *symbol as usize)
                     }),
-                })
-                .map_err(|_| "ya hay un módulo general con clases del servidor")?;
+                };
+            // The first module's runtime is the process's; a later one's is leaked, as it lives as long.
+            runtime = Some(match RUNTIME.set(made) {
+                Ok(()) => RUNTIME.get().ok_or("sin runtime")?,
+                Err(made) => Box::leak(Box::new(made)),
+            });
         }
         let mut lambdas = HashMap::new();
         for row in tsv(&directory.join("lambdas.tsv"))? {
@@ -226,6 +268,7 @@ impl GeneralModule {
             exports,
             lambdas,
             classes,
+            runtime,
         })
     }
 
@@ -302,9 +345,7 @@ impl GeneralModule {
     /// The server classes' members the module calls.
     #[must_use]
     pub fn host_slots(&self) -> &'static [HostSlot] {
-        RUNTIME
-            .get()
-            .map_or(&[], |runtime| runtime.slots.as_slice())
+        self.runtime.map_or(&[], |runtime| runtime.slots.as_slice())
     }
 
     /// The classes that export a method of this name and descriptor.
@@ -332,6 +373,7 @@ impl GeneralModule {
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
         let started = trace_lock().then(std::time::Instant::now);
+        let _enter = Enter::new(self.runtime);
         let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
         if let Some(started) = started
             && started.elapsed().as_millis() > 500
@@ -443,8 +485,7 @@ static GATE_OPEN: std::sync::Condvar = std::sync::Condvar::new();
 
 /// The module's count of monitors held (`general::INITIALIZING`'s second word), or null.
 fn monitors() -> Option<*mut i64> {
-    RUNTIME
-        .get()
+    runtime()
         .filter(|runtime| runtime.initializing != 0)
         .map(|runtime| (runtime.initializing + 8) as *mut i64)
 }
@@ -535,7 +576,7 @@ pub fn yield_to_others() {
     }
     // SAFETY: the module's counters, eight bytes each that may be unaligned, which only the
     // thread holding `CALLS` (this one) writes.
-    let initializing = RUNTIME.get().is_some_and(|runtime| {
+    let initializing = runtime().is_some_and(|runtime| {
         runtime.initializing != 0 && unsafe { (runtime.initializing as *const i64).read_unaligned() } > 0
     });
     let in_monitor = monitors().is_some_and(|held| unsafe { held.read_unaligned() } > 0);
@@ -545,7 +586,7 @@ pub fn yield_to_others() {
     retain();
     // The module's depths are this thread's while it holds the module: the others start from
     // 0, and it gets its own back.
-    let depths = RUNTIME.get().map_or([0; 2], |runtime| runtime.depths).map(|at| at as *mut i64);
+    let depths = runtime().map_or([0; 2], |runtime| runtime.depths).map(|at| at as *mut i64);
     // SAFETY: the module's eight-byte counters, which only the thread holding `CALLS` touches.
     let kept = depths.map(|depth| {
         if depth.is_null() {
@@ -657,7 +698,7 @@ pub fn in_one_arena<R>(calls: impl FnOnce() -> R) -> R {
 /// The module's `Integer` for `value`: its cached box from -128 to 127, as `valueOf` gives,
 /// else one built for the current call.
 pub fn integer(value: i32) -> i64 {
-    let Some(runtime) = RUNTIME.get() else {
+    let Some(runtime) = runtime() else {
         return 0;
     };
     if runtime.integer_cache != 0 && (-128..=127).contains(&value) {
@@ -669,13 +710,13 @@ pub fn integer(value: i32) -> i64 {
 /// The module's own `Boolean` for `value`, the one `Boolean.valueOf` gives; `None` when the
 /// module has no booleans.
 pub fn boolean(value: bool) -> Option<i64> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     (runtime.boolean_cache != 0).then(|| (runtime.boolean_cache + usize::from(value) * 16) as i64)
 }
 
 /// The value of a module `Integer`, `None` for `null` or another object.
 pub fn read_integer(word: i64) -> Option<i32> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     // SAFETY: the module passes object pointers, whose first word is the class id; a box has
     // its value next.
     (word != 0 && unsafe { *(word as *const i64) } == runtime.integer_id)
@@ -725,22 +766,30 @@ fn arena_allocate(bytes: i64) -> Option<i64> {
 /// A `Double` box for the module, alive until the outer call ends; `None` for a module with no
 /// `Double` class.
 pub fn double(value: f64) -> Option<i64> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     (runtime.double_id != 0).then(|| built(vec![runtime.double_id as u64, value.to_bits()]))
 }
 
 /// The value of a module `Double`, `None` for `null` or another object.
 pub fn read_double(word: i64) -> Option<f64> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     // SAFETY: as `read_integer`; a `Double` keeps its bits in the word after the class id.
     (word != 0 && runtime.double_id != 0 && unsafe { *(word as *const i64) } == runtime.double_id)
         .then(|| f64::from_bits(unsafe { *((word + 8) as *const u64) }))
 }
 
+/// The value of a module `Float`, `None` for `null` or another object.
+pub fn read_float(word: i64) -> Option<f32> {
+    let runtime = runtime()?;
+    // SAFETY: as `read_integer`; a `Float` keeps its bits in the word after the class id.
+    (word != 0 && runtime.float_id != 0 && unsafe { *(word as *const i64) } == runtime.float_id)
+        .then(|| f32::from_bits(unsafe { *((word + 8) as *const u32) }))
+}
+
 /// An empty `java.util.ArrayList` in the call's arena, which the module's code fills:
 /// `[id, Object[], size, modCount]`, with no array until the first `add`.
 pub fn array_list() -> Option<i64> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     if runtime.list_id == 0 {
         return None;
     }
@@ -753,7 +802,7 @@ pub fn array_list() -> Option<i64> {
 /// The elements of one of the module's `ArrayList`s or immutable lists, `None` for anything
 /// else.
 pub fn read_list(word: i64) -> Option<Vec<i64>> {
-    let runtime = RUNTIME.get()?;
+    let runtime = runtime()?;
     // SAFETY: the module passes object pointers, whose first word is the class id; a list has
     // its array and size next, and the array its length first and the elements at 8.
     unsafe {
@@ -778,7 +827,7 @@ pub fn read_list(word: i64) -> Option<Vec<i64>> {
 /// for it in the call's arena, and one more modification.
 pub fn list_push(word: i64, element: i64) -> Option<()> {
     // SAFETY: `read_list` below checks the object; only an `ArrayList` grows.
-    if word == 0 || unsafe { *(word as *const i64) } != RUNTIME.get()?.list_id {
+    if word == 0 || unsafe { *(word as *const i64) } != runtime()?.list_id {
         return None;
     }
     let mut elements = read_list(word)?;
@@ -816,7 +865,7 @@ fn built(words: Vec<u64>) -> i64 {
 /// whose objects may keep what the server hands them for good.
 pub fn in_permanent() -> bool {
     PERMANENT.with(Cell::get)
-        || RUNTIME.get().is_some_and(|runtime| {
+        || runtime().is_some_and(|runtime| {
             // SAFETY: the counter is the module's, eight bytes that may be unaligned.
             runtime.initializing != 0
                 && unsafe { (runtime.initializing as *const i64).read_unaligned() } > 0
@@ -855,6 +904,7 @@ impl GeneralModule {
     /// or a command's change to a mod's state does.
     // shortcut: nothing is ever freed there; for initializers and commands, which run rarely.
     pub fn in_permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+        let _enter = Enter::new(self.runtime);
         one_thread(|| self.permanent_arena(calls))
     }
 
@@ -875,6 +925,7 @@ impl GeneralModule {
         calls: impl FnOnce() -> R,
         reclaimed: impl FnOnce(),
     ) -> Result<(R, bool)> {
+        let _enter = Enter::new(self.runtime);
         one_thread(|| {
             let header = self.permanent_header()?;
             // Another thread's reclaimable run that gave way (`yield_to_others`) keeps its mark:
@@ -993,7 +1044,7 @@ pub fn read_array(word: i64) -> Option<Vec<i64>> {
 
 /// The wrapper the module sees for a server handle.
 pub fn wrap(handle: u64) -> i64 {
-    let Some(runtime) = RUNTIME.get() else {
+    let Some(runtime) = runtime() else {
         return 0;
     };
     let mut wrappers = runtime
@@ -1009,7 +1060,7 @@ pub fn wrap(handle: u64) -> i64 {
 /// The handle of a wrapper word, `None` for `null` and for a module object, which an
 /// `Object` argument may be.
 pub fn handle_of(word: i64) -> Option<u64> {
-    let foreign_id = RUNTIME.get()?.foreign_id;
+    let foreign_id = runtime()?.foreign_id;
     // SAFETY: the module passes object pointers, whose first word is the class id; the
     // wrappers `wrap` made have the handle next.
     (word != 0 && unsafe { *(word as *const i64) } == foreign_id)
@@ -1018,7 +1069,7 @@ pub fn handle_of(word: i64) -> Option<u64> {
 
 /// The text of a module string word, `None` for `null`.
 pub fn read_string(word: i64) -> Option<String> {
-    let string_id = RUNTIME.get().map(|runtime| runtime.string_id);
+    let string_id = runtime().map(|runtime| runtime.string_id);
     // SAFETY: the module passes object pointers, whose first word is the class id; another
     // object than a string is not read as one.
     if word == 0 || string_id.is_some_and(|id| unsafe { *(word as *const i64) } != id) {
@@ -1035,7 +1086,7 @@ pub fn read_string(word: i64) -> Option<String> {
 
 /// A string for the module, alive until the call ends.
 pub fn string(text: &str) -> i64 {
-    let Some(runtime) = RUNTIME.get() else {
+    let Some(runtime) = runtime() else {
         return 0;
     };
     let units: Vec<u16> = text.encode_utf16().collect();
@@ -1074,13 +1125,13 @@ fn parameter_count(descriptor: &str) -> usize {
 }
 
 fn dispatch(slot: i64, receiver: i64, arguments: &[i64], status: i64) -> i64 {
-    let answer = RUNTIME.get().and_then(|runtime| {
+    let answer = runtime().and_then(|runtime| {
         let slot = runtime.slots.get(slot as usize)?;
         (runtime.dispatch)(slot, handle_of(receiver), arguments)
     });
     answer.unwrap_or_else(|| {
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
-            && let Some(slot) = RUNTIME.get().and_then(|runtime| runtime.slots.get(slot as usize))
+            && let Some(slot) = runtime().and_then(|runtime| runtime.slots.get(slot as usize))
         {
             eprintln!("HOSTREFUSED {}.{}{}", slot.class, slot.name, slot.descriptor);
         }

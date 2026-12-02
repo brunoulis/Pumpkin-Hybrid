@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -22,6 +23,8 @@ import net.minecraft.world.phys.Vec3;
  * Player hooks with a real client: on request, drops the held item, eats it to the end,
  * brushes a block, breaks or mines a block, respawns, or repairs the held item in an anvil with the second hotbar slot's,
  * and reports what the client saw. Requests come one per file, at `pumpkin.fet.action`.
+ * `command <line>` sends a command as the player. Every system message the client shows is
+ * printed as `FET_CHAT`, its text with each colour as `[colour]`.
  */
 public final class FetProbe implements ClientModInitializer {
     private boolean ready;
@@ -31,6 +34,28 @@ public final class FetProbe implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         Path action = Path.of(System.getProperty("pumpkin.fet.action"));
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            StringBuilder line = new StringBuilder(overlay ? "FET_ACTIONBAR " : "FET_CHAT ");
+            // A line break starts another `FET_CHAT` line, as a second message would.
+            message.visit((style, text) -> {
+                String[] parts = text.split("\n", -1);
+                for (int at = 0; at < parts.length; at++) {
+                    if (at > 0) {
+                        System.out.println(line);
+                        line.setLength(0);
+                        line.append(overlay ? "FET_ACTIONBAR " : "FET_CHAT ");
+                    }
+                    if (!parts[at].isEmpty()) {
+                        if (style.getColor() != null) {
+                            line.append('[').append(style.getColor().serialize()).append(']');
+                        }
+                        line.append(parts[at]);
+                    }
+                }
+                return java.util.Optional.empty();
+            }, net.minecraft.network.chat.Style.EMPTY);
+            System.out.println(line);
+        });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             var player = client.player;
             if (player == null || client.level == null) {
@@ -166,6 +191,10 @@ public final class FetProbe implements ClientModInitializer {
             case "respawn" -> {
                 player.connection.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
                 done("FET_RESPAWNED");
+            }
+            case "command" -> {
+                player.connection.sendCommand(String.join(" ", java.util.Arrays.copyOfRange(request, 1, request.length)));
+                done("FET_SENT");
             }
             default -> done("FET_UNKNOWN " + String.join(" ", request));
         }

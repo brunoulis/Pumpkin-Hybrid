@@ -36,6 +36,7 @@ mod exceptions;
 mod fold;
 #[path = "general_host.rs"]
 mod host;
+pub use host::BUKKIT_PLATFORM;
 #[path = "general_library.rs"]
 mod library;
 #[path = "general_maps.rs"]
@@ -479,6 +480,8 @@ impl Plain {
             // The module's lists, which a server slot fills through the runtime, as the pieces
             // of an End city's layout.
             types.insert("java/util/List".to_owned());
+            // A plugin's maps, which its fields on the server's object keep.
+            types.insert("java/util/Map".to_owned());
             // The module's streams, optionals and collections, which a server slot makes or
             // reads through the runtime, as an NBT list's.
             // An `EnumSet` the server gives is one of the module's lists, which the module's
@@ -3082,6 +3085,12 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
             || handler
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
                 && returns_foreign)
+            // A plugin's completions, a list the server reads before the call's arena goes.
+            || (hosted
+                && plain.neoforge
+                && matches!(&candidate.method.descriptor.return_type,
+                    ReturnDescriptor::Return(field) if field.dimensions == 0
+                        && matches!(&field.field_type, FieldType::Object(name) if &**name == "java/util/List")))
             // A lambda's body or bridge the server runs, as a builder's `Configuration::new`:
             // what it makes is the module's, which the server hands back untouched.
             || (is_static
@@ -6975,6 +6984,10 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
         let mut roots = mixin_classes.clone();
         for jar in jars {
             roots.extend(jar_services(jar)?);
+            // A plugin's classes are those its `main` class reaches.
+            if fml == Some(mixins::Fml::Bukkit) {
+                roots.push(super::bukkit::PluginDescriptor::read(jar)?.main);
+            }
         }
         (classes, seen) = loaded_classes(classes, &roots, fml.unwrap_or(mixins::Fml::NeoForge))?;
     }
@@ -7090,7 +7103,7 @@ fn jar_entrypoints<'p>(
 }
 
 pub use mixins::{
-    ENTRY_RUNNER, Fml, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
+    BUKKIT_PRIORITIES, ENTRY_RUNNER, Fml, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
     NEOFORGE_RUNNER_DESCRIPTOR, NeoForgeMod, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
     ServerInjection, Subscriber,
 };

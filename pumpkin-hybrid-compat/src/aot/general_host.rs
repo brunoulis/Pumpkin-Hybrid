@@ -57,7 +57,7 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 28] = [
+const SERVER_FILES: [&str; 30] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     // What the library's models ask of the server's entities.
@@ -91,8 +91,22 @@ const SERVER_FILES: [&str; 28] = [
     "org/apache/logging/log4j/Logger",
     "org/slf4j/LoggerFactory",
     "org/slf4j/Logger",
+    // A Bukkit plugin's logger and its levels.
+    "java/util/logging/Logger",
+    "java/util/logging/Level",
     // What a command's suggestion provider returns to Brigadier.
     "java/util/concurrent/CompletableFuture",
+];
+
+/// The packages of the Bukkit platform: the server's in a plugin.
+pub const BUKKIT_PLATFORM: [&str; 7] = [
+    "org/bukkit/",
+    "org/spigotmc/",
+    "io/papermc/paper/",
+    "com/destroystokyo/paper/",
+    "net/kyori/",
+    "net/md_5/bungee/",
+    "co/aikar/",
 ];
 
 /// Whether the JAR compiles against Minecraft's types as the server's: some name of
@@ -355,6 +369,11 @@ pub(super) fn exportable(descriptor: &str, foreign: &BTreeSet<String>) -> bool {
             rest = &rest[1..];
             continue;
         }
+        // A `String[]`, which the server makes in the module's memory, as a command's arguments.
+        if let Some(after) = rest.strip_prefix("[Ljava/lang/String;") {
+            rest = after;
+            continue;
+        }
         let Some((name, after)) = rest.strip_prefix('L').and_then(|name| name.split_once(';'))
         else {
             return false;
@@ -504,12 +523,13 @@ pub(super) fn host_interfaces(
         }
     }
     // Against Minecraft, a server object may be a JDK list, as an NBT `ListTag`: its calls
-    // through `List` and `Collection` go to the server, which answers them or refuses.
+    // through `List` and `Collection` go to the server, which answers them or refuses. Also
+    // `Set`, as a Bukkit section's `getKeys`.
     if against_minecraft(&plain.host_classes) {
         let types = plain.wire_types();
         for member in &members {
             let key = super::member_key(member);
-            if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection")
+            if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection" | "java/util/Set")
                 || slots.contains_key(&key)
             {
                 continue;
@@ -749,7 +769,10 @@ pub(super) fn host_classes(
                 || name.starts_with("net/minecraftforge/")
                 || name.starts_with("org/apache/commons/lang3/")
                 // Collective's API, which the host provides for the pinned library.
-                || name.starts_with("com/natamus/collective"))
+                || name.starts_with("com/natamus/collective")
+                // Bukkit's, Spigot's and Paper's API with the Adventure and BungeeCord chat
+                // libraries Paper ships, which the host serves to the plugins.
+                || BUKKIT_PLATFORM.iter().any(|prefix| name.starts_with(prefix)))
                 && !defined.contains(name)
                 && !own(name)
         }));

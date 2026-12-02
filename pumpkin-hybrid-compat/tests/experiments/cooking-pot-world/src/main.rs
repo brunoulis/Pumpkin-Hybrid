@@ -528,7 +528,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>]... [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--fabric-code <JAR Fabric>]... [--neoforge-code <JAR NeoForge>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>]... [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--fabric-code <JAR Fabric>]... [--neoforge-code <JAR NeoForge>]... [--bukkit-code <JAR Bukkit>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -598,6 +598,11 @@ async fn run() -> Result<()> {
             fml = pumpkin_hybrid_compat::aot::Fml::Forge;
         }
         neoforge_jars.push(PathBuf::from(args.next().ok_or(usage)?));
+    }
+    // Bukkit, Spigot and Paper plugins compiled whole, run on the platform's API.
+    let mut bukkit_code = Vec::new();
+    while args.next_if(|arg| arg == "--bukkit-code").is_some() {
+        bukkit_code.push(PathBuf::from(args.next().ok_or(usage)?));
     }
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let play = !reload && args.next_if(|arg| arg == "--play").is_some();
@@ -921,6 +926,7 @@ async fn run() -> Result<()> {
         pumpkin_core::block::registry::install_dynamic_behaviours(crystals)?;
     }
     server_mixins::install_collective()?;
+    server_mixins::bukkit::install(&bukkit_code)?;
     midnight::install_from_mods()?;
     if neoforge_jars.is_empty() {
         server_mixins::install(&code_jars, None)?;

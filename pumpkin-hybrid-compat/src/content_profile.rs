@@ -228,6 +228,9 @@ pub(super) struct ContentPlan {
     /// declares Forge).
     pub neoforge_code: Vec<PathBuf>,
     pub forge: bool,
+    /// Bukkit, Spigot and Paper plugins the host runs compiled whole on the platform's API:
+    /// those the announcement profile does not take.
+    pub bukkit_code: Vec<PathBuf>,
 }
 
 struct InstalledMods {
@@ -652,6 +655,7 @@ impl ContentProfile {
             dimension_fixer: runtimes.get("dimensionfixer").cloned(),
             neoforge_code,
             forge: declared == Loader::Forge,
+            bukkit_code: code_plugins(instance)?,
         })
     }
 
@@ -1149,6 +1153,11 @@ impl ContentProfile {
         if let Some(path) = &blocker {
             names.insert("commandblocker".to_owned(), path);
         }
+        // A plugin the profile does not take runs compiled whole (`code_plugins`).
+        plugins.retain(|path| {
+            inspect_bukkit(&instance.join(path)).is_ok()
+                || crate::aot::PluginDescriptor::read(&instance.join(path)).is_err()
+        });
         for path in &plugins {
             let plugin = inspect_bukkit(&instance.join(path))
                 .map_err(|error| format!("{profile}: {}: {error}", path.display()))?;
@@ -1164,6 +1173,25 @@ impl ContentProfile {
         }
         Ok((plugins, blocker))
     }
+}
+
+/// The plugins of `plugins/` that run compiled whole: a valid `plugin.yml` the announcement
+/// profile does not take. A missing dependency or a later `api-version` is an error naming it.
+fn code_plugins(instance: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut descriptors = Vec::new();
+    for path in jars(instance, "plugins")? {
+        let jar = instance.join(&path);
+        if inspect_bukkit(&jar).is_ok() {
+            continue;
+        }
+        if let Ok(descriptor) = crate::aot::PluginDescriptor::read(&jar) {
+            descriptors.push(descriptor);
+            found.push(jar);
+        }
+    }
+    crate::aot::bukkit_load_order(&descriptors)?;
+    Ok(found)
 }
 
 fn write_blocker_config(instance: &Path) -> Result<()> {

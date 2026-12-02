@@ -77,6 +77,7 @@ use std::{
 };
 
 mod biome_modifications;
+pub(super) mod bukkit;
 mod collective;
 mod components;
 mod end_city;
@@ -744,6 +745,22 @@ enum Object {
     /// What an item's `use` sees: the player, a hand and the stack in it, a stack of the call,
     /// the level's random, a sound and its source, an orb to add and what `use` returned.
     Player(Arc<Player>),
+    /// A Bukkit plugin's `main` object, by its index in load order.
+    BukkitPlugin(usize),
+    BukkitServer,
+    BukkitManager,
+    /// A command of a plugin's `plugin.yml`: the plugin's index and the command's.
+    BukkitCommand(usize, usize),
+    /// A `ConfigurationSection`: its document and its path in it.
+    BukkitConfig(Arc<bukkit::ConfigDoc>, Arc<str>),
+    BukkitLogger(usize),
+    /// A `Location`: its level, position, yaw and pitch.
+    BukkitLocation(Option<Arc<World>>, f64, f64, f64, f32, f32),
+    BukkitConsole,
+    /// A collection the platform returns, as `getKeys`' set: the module iterates it through
+    /// the server.
+    BukkitCollection(Rc<Vec<bukkit::Item>>),
+    BukkitIterator(Rc<RefCell<(Rc<Vec<bukkit::Item>>, usize)>>),
     /// An entity other than a player, as an event names it.
     Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
     /// A `Charset` by its name; the server reads and writes UTF-8 whichever a mod names.
@@ -938,6 +955,14 @@ fn lasting(object: &Object) -> bool {
             | Object::ItemProperties(_)
             | Object::ModItem(_)
             | Object::Inert
+            | Object::BukkitPlugin(_)
+            | Object::BukkitServer
+            | Object::BukkitManager
+            | Object::BukkitCommand(..)
+            | Object::BukkitConfig(..)
+            | Object::BukkitLogger(_)
+            | Object::BukkitLocation(..)
+            | Object::BukkitConsole
     )
 }
 
