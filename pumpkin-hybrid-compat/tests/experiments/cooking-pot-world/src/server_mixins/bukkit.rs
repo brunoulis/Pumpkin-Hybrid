@@ -852,16 +852,19 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                         .map_or(0, |at| command_word(index, at))
                 })
             }
-            "instanceof" => Some(i64::from(matches!(class, "JavaPlugin" | "Plugin" | "PluginBase") || full == with(index, |plugin| plugin.descriptor.main.replace('.', "/"))?)),
+            "instanceof" | "instanceof.hosted" => Some(i64::from(matches!(class, "JavaPlugin" | "Plugin" | "PluginBase" | "CommandExecutor" | "TabCompleter" | "TabExecutor" | "Listener") || full == with(index, |plugin| plugin.descriptor.main.replace('.', "/"))?)),
             _ => None,
         };
         if answer.is_some() {
             return Some(answer);
         }
     }
+    if let Some(answer) = super::adventure::serve(full, class, name, descriptor, this.as_ref(), arguments) {
+        return Some(answer);
+    }
     if !(pumpkin_hybrid_compat::aot::BUKKIT_PLATFORM.iter().any(|prefix| full.starts_with(prefix))
         || full.starts_with("java/util/logging/")
-        || matches!(this, Some(Object::BukkitLocation(..) | Object::BukkitConfig(..) | Object::BukkitCommand(..) | Object::BukkitConsole | Object::BukkitLogger(_) | Object::BukkitServer | Object::BukkitManager | Object::BukkitCollection(_) | Object::BukkitIterator(_) | Object::BukkitEvent(_) | Object::BukkitScheduler | Object::BukkitTask(_) | Object::BukkitOptions(_))))
+        || matches!(this, Some(Object::BukkitLocation(..) | Object::BukkitConfig(..) | Object::BukkitCommand(..) | Object::BukkitConsole | Object::BukkitLogger(_) | Object::BukkitServer | Object::BukkitManager | Object::BukkitCollection(_) | Object::BukkitIterator(_) | Object::BukkitEvent(_) | Object::BukkitScheduler | Object::BukkitTask(_) | Object::BukkitOptions(_) | Object::BukkitFuture(_) | Object::BukkitEnvironment(_))))
     {
         // `new File(parent, child)`, which the server's own slots do not take.
         if (class, name) == ("File", "<init>") && descriptor == "(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;" {
@@ -877,6 +880,7 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
         return Some(match name {
             "iterator" => Some(add(Object::BukkitIterator(std::rc::Rc::new(std::cell::RefCell::new((items.clone(), 0)))))),
             "size" => Some(items.len() as i64),
+            "get" if descriptor.starts_with("(I)") => Some(items.get(usize::try_from(arg(0)).ok()?)?.word()),
             "isEmpty" => Some(i64::from(items.is_empty())),
             "contains" => {
                 let wanted = read_string(arg(0));
@@ -966,6 +970,16 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
             Some(string(&translate_codes(code, &read_string(arg(1))?)))
         }
         ("Bukkit", "getServer") => Some(server_word()),
+        // `JavaPlugin.getPlugin(C.class)`, which the compiler gives the class's name.
+        ("JavaPlugin", "pumpkin$plugin") => {
+            let main = read_string(arg(0))?;
+            let found = PLUGINS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .position(|plugin| plugin.descriptor.main.replace('.', "/") == main);
+            Some(found.map_or(0, plugin_word))
+        }
         ("Bukkit" | "Server", "getWorld") if descriptor.starts_with("(Ljava/lang/String;)") => {
             Some(world_named(&read_string(arg(0))?).map_or(0, |world| add(Object::World(world))))
         }
@@ -1002,6 +1016,28 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                     "Player" | "HumanEntity" | "Entity" | "LivingEntity" => player.is_some(),
                     _ => true,
                 })),
+                "sendMessage" if descriptor == "(Lnet/kyori/adventure/text/Component;)V" => {
+                    let text = super::adventure::text_of(arg(0))?;
+                    match player {
+                        Some(player) => player.send_system_message(&text),
+                        None => tracing::info!("{}", text.get_text()),
+                    }
+                    Some(0)
+                }
+                // shortcut: no sound is played; play it when a proof listens for sounds.
+                "playSound" => Some(0),
+                // Paper's: the teleport, then a future already completed with its success.
+                "teleportAsync" if descriptor.starts_with("(Lorg/bukkit/Location;") => {
+                    let player = player?;
+                    let Some(Object::BukkitLocation(world, x, y, z, yaw, pitch)) = argument(arg(0)) else {
+                        return Some(None);
+                    };
+                    let done = world.is_none_or(|world| Arc::ptr_eq(&world, &player.world()));
+                    if done {
+                        player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
+                    }
+                    Some(add(Object::BukkitFuture(boolean(done)?)))
+                }
                 "sendMessage" if descriptor == "(Ljava/lang/String;)V" => {
                     let text = read_string(arg(0))?;
                     match player {
@@ -1048,6 +1084,78 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                 _ => None,
             }
         }
+        ("World", "getSpawnLocation") => match this? {
+            Object::World(world) => {
+                let (pos, yaw, pitch) = world.get_spawn_location();
+                Some(add(Object::BukkitLocation(Some(world), f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z), yaw, pitch)))
+            }
+            _ => None,
+        },
+        ("World", "getEnvironment") => match this? {
+            Object::World(world) => {
+                let ordinal = match world.dimension.minecraft_name {
+                    "minecraft:the_nether" => 1,
+                    "minecraft:the_end" => 2,
+                    "minecraft:overworld" => 0,
+                    _ => 3,
+                };
+                Some(environment(ordinal))
+            }
+            _ => None,
+        },
+        ("World$Environment", field) if field.starts_with("static.") => {
+            let ordinal = ["NORMAL", "NETHER", "THE_END", "CUSTOM"].iter().position(|known| *known == &field[7..])?;
+            Some(environment(ordinal as u8))
+        }
+        ("World$Environment", "ordinal") => match this? {
+            Object::BukkitEnvironment(ordinal) => Some(i64::from(ordinal)),
+            _ => None,
+        },
+        ("Bukkit" | "Server", "getWorlds") => {
+            let worlds: Vec<Item> = SERVER
+                .get()
+                .map(|server| server.worlds.load().iter().map(|world| Item::Object(Object::World(world.clone()))).collect())
+                .unwrap_or_default();
+            Some(add(Object::BukkitCollection(std::rc::Rc::new(worlds))))
+        }
+        ("Bukkit" | "Server", "getPluginCommand") => {
+            let wanted = read_string(arg(0))?.to_lowercase();
+            let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
+            let found = plugins.iter().enumerate().find_map(|(plugin, state)| {
+                state.descriptor.commands.iter().position(|spec| spec.name.to_lowercase() == wanted).map(|at| (plugin, at))
+            });
+            drop(plugins);
+            Some(found.map_or(0, |(plugin, at)| command_word(plugin, at)))
+        }
+        ("Sound" | "Sound$Type", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        ("Bukkit" | "Server", "getGlobalRegionScheduler" | "getAsyncScheduler") => {
+            Some(constant(Object::BukkitScheduler, |known| matches!(known, Object::BukkitScheduler)))
+        }
+        ("GlobalRegionScheduler" | "AsyncScheduler", _) => schedule(name, descriptor, arguments),
+        ("ScheduledTask", "cancel") => match this? {
+            Object::BukkitTask(id) => {
+                TASKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|task| task.id != id);
+                Some(0)
+            }
+            _ => None,
+        },
+        ("CompletableFuture", "thenAccept" | "thenRun" | "whenComplete") => match this? {
+            Object::BukkitFuture(value) => {
+                let module = MODULE.get()?;
+                let words: Vec<i64> = match name {
+                    "thenRun" => Vec::new(),
+                    "whenComplete" => vec![value, 0],
+                    _ => vec![value],
+                };
+                module.run_lambda(arg(0), &words)?.ok()?;
+                Some(add(Object::BukkitFuture(0)))
+            }
+            _ => None,
+        },
+        ("CompletableFuture", "join" | "get") => match this? {
+            Object::BukkitFuture(value) => Some(value),
+            _ => None,
+        },
         ("World", "getName") => match this? {
             Object::World(world) => Some(string(&world_name(&world))),
             _ => None,
@@ -1148,6 +1256,10 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
         _ => None,
     };
     Some(answer)
+}
+
+fn environment(ordinal: u8) -> i64 {
+    constant(Object::BukkitEnvironment(ordinal), |known| matches!(known, Object::BukkitEnvironment(other) if *other == ordinal))
 }
 
 fn server_word() -> i64 {
@@ -1582,10 +1694,11 @@ static NEXT_TASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 fn schedule(name: &str, descriptor: &str, arguments: &[i64]) -> Option<i64> {
     let arg = |at: usize| arguments.get(at).copied().unwrap_or_default();
     let Some(Object::BukkitPlugin(plugin)) = argument(arg(0)) else { return None };
+    // Bukkit's and Paper's (Folia's global region) schedulers.
     let (delay, period) = match name {
-        "runTask" | "runTaskAsynchronously" | "scheduleSyncDelayedTask" if arguments.len() == 2 => (0, 0),
-        "runTaskLater" | "runTaskLaterAsynchronously" | "scheduleSyncDelayedTask" => (arg(2), 0),
-        "runTaskTimer" | "runTaskTimerAsynchronously" | "scheduleSyncRepeatingTask" => (arg(2), arg(3).max(1)),
+        "runTask" | "runTaskAsynchronously" | "scheduleSyncDelayedTask" | "execute" | "run" | "runNow" if arguments.len() == 2 => (0, 0),
+        "runTaskLater" | "runTaskLaterAsynchronously" | "scheduleSyncDelayedTask" | "runDelayed" => (arg(2), 0),
+        "runTaskTimer" | "runTaskTimerAsynchronously" | "scheduleSyncRepeatingTask" | "runAtFixedRate" => (arg(2), arg(3).max(1)),
         "cancelTasks" => {
             TASKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|task| task.plugin != plugin);
             return Some(0);
@@ -1605,6 +1718,8 @@ fn schedule(name: &str, descriptor: &str, arguments: &[i64]) -> Option<i64> {
     });
     Some(if descriptor.ends_with(")I") {
         id as i64
+    } else if descriptor.ends_with(")V") {
+        0
     } else {
         constant(Object::BukkitTask(id), |known| matches!(known, Object::BukkitTask(other) if *other == id))
     })
@@ -1626,13 +1741,17 @@ fn run_tasks() {
     for (id, target) in due {
         let outcome = reclaimable(module, || {
             super::together(|| {
-                if module.lambda_call(target).is_some() {
-                    let task = constant(Object::BukkitTask(id), |known| matches!(known, Object::BukkitTask(other) if *other == id));
-                    // A `Runnable` takes nothing; a `Consumer<BukkitTask>` its task.
-                    return match module.run_lambda(target, &[]) {
-                        Some(Ok(outcome)) if outcome.0 == 0 => Some(outcome),
-                        _ => module.run_lambda(target, &[task])?.ok(),
+                if let Some(((_, _, descriptor), captured)) = module.lambda_call(target) {
+                    // A `Runnable` takes nothing; a `Consumer` of the task takes its task.
+                    let parameters = descriptor.split(')').next().map_or(0, |list| {
+                        list.trim_start_matches('(').split(';').filter(|part| !part.is_empty()).count()
+                    });
+                    let words = if parameters > captured.len() {
+                        vec![constant(Object::BukkitTask(id), |known| matches!(known, Object::BukkitTask(other) if *other == id))]
+                    } else {
+                        Vec::new()
                     };
+                    return module.run_lambda(target, &words)?.ok();
                 }
                 call_on(module, target, "run", "()V", &[])
             })

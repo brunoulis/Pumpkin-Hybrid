@@ -77,6 +77,7 @@ use std::{
 };
 
 mod biome_modifications;
+mod adventure;
 pub(super) mod bukkit;
 mod collective;
 mod components;
@@ -766,6 +767,16 @@ enum Object {
     BukkitTask(u64),
     /// A configuration's `options()`.
     BukkitOptions(Arc<bukkit::ConfigDoc>),
+    /// A `World.Environment` by its ordinal.
+    BukkitEnvironment(u8),
+    /// A completed `CompletableFuture` and its value.
+    BukkitFuture(i64),
+    /// An Adventure component, colour, decoration, click event and serializer.
+    Adventure(TextComponent),
+    AdventureColour(adventure::Colour),
+    AdventureDecoration(usize),
+    AdventureClick(pumpkin_util::text::click::ClickEvent),
+    AdventureSerializer(String),
     /// An entity other than a player, as an event names it.
     Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
     /// A `Charset` by its name; the server reads and writes UTF-8 whichever a mod names.
@@ -971,6 +982,10 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitScheduler
             | Object::BukkitTask(_)
             | Object::BukkitOptions(_)
+            | Object::BukkitEnvironment(_)
+            | Object::AdventureColour(_)
+            | Object::AdventureDecoration(_)
+            | Object::AdventureSerializer(_)
     )
 }
 
@@ -2583,6 +2598,15 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             list
         }
         ("NonNullList", "create") => pumpkin_hybrid_compat::aot::general_runtime::array_list()?,
+        // The server's clock.
+        ("HostClock", "currentTimeMillis") => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+            i64::try_from(now.as_millis()).ok()?
+        }
+        ("HostClock", "nanoTime") => {
+            static START: OnceLock<std::time::Instant> = OnceLock::new();
+            i64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).ok()?
+        }
         // The halves of an entity's UUID, which the library's `UUID` is made of.
         ("HostEntities", "uuidMost" | "uuidLeast") => {
             let uuid = match argument(arguments[0])? {

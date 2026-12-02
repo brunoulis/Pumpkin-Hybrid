@@ -3086,7 +3086,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
                 && returns_foreign)
             // A plugin's completions, a list the server reads before the call's arena goes.
-            || (hosted
+            || ((hosted || plain.subscribers.contains(&key(candidate)))
                 && plain.neoforge
                 && matches!(&candidate.method.descriptor.return_type,
                     ReturnDescriptor::Return(field) if field.dimensions == 0
@@ -7653,6 +7653,7 @@ fn compile_woven(
         // What Bukkit calls on a plugin's objects: a command's executor and completer, and a
         // task's `run`.
         if fml == Some(mixins::Fml::Bukkit) {
+            mixins::bukkit_plugin_lookups(&mut parsed);
             const CALLED: [(&str, &str); 3] = [
                 ("onCommand", "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Z"),
                 ("onTabComplete", "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Ljava/util/List;"),

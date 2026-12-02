@@ -7,7 +7,8 @@ plugin JARs), PAPER (Paper's server folder, with `libraries`, `versions` and `ca
 HOST_BIN, COMPAT_BIN. The trial holds client.sh and fet-probe.jar
 (tests/fixtures/fet-client-probe). A scenario is a list of boots; each boot runs its steps with
 the player connected:
-- ("as", line): the player sends the command; the result is the chat lines it got.
+- ("as", line): the player sends the command; the result is the chat lines it got. ("as~", line)
+  writes each number in them as `#`, for a time left that depends on the clock.
 - ("console", line): the console runs it.
 - ("pos",): the player's position and rotation, read with `data get`; ("posxz",) only x and z
   as blocks, for a player who may still fall.
@@ -22,6 +23,35 @@ from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
 SCENARIOS = {
+    # TPSpawn 1.3.0 (Paper API): Adventure messages, Paper's and Folia's schedulers, the world's
+    # spawn, a cooldown and its bypass.
+    "tpspawn": [
+        [
+            ("console", "setworldspawn 10 100 10"),
+            ("console", f"gamemode spectator {PLAYER}"),
+            ("sleep", 1),
+            ("as", "spawn"),
+            ("pos",),
+            ("as", "spawn"),
+            ("as", "spawn help"),
+            ("as", "tpspawn"),
+            ("console", f"op {PLAYER}"),
+            ("sleep", 2),
+            ("as", "tpspawn"),
+            ("as", "tpspawn cooldown 30"),
+            ("as", "tpspawn reload"),
+            ("console", f"deop {PLAYER}"),
+            ("sleep", 1),
+            ("as~", "spawn"),
+            ("as~", "spawn"),
+        ],
+        [
+            ("console", f"tp {PLAYER} 30.5 120 30.5 0 0"),
+            ("sleep", 2),
+            ("as", "spawn"),
+            ("pos",),
+        ],
+    ],
     # SimpleWarps 1.1: subcommands, operator-only actions from its config, sections created
     # and read back, `performCommand`.
     "simplewarps": [
@@ -149,13 +179,15 @@ for boot, steps in enumerate(SCENARIOS[scenario]):
             joined = re.findall(r"FET_CHAT (.*)", output.read_bytes().decode(errors="replace"))
             for at, step in enumerate(steps):
                 key = f"{boot}.{at:02} {' '.join(map(str, step))}"
-                if step[0] == "as":
+                if step[0] in ("as", "as~"):
                     offset = output.stat().st_size
                     (client_dir / "game/fet.action").write_text(f"command {step[1]}")
                     wait_for(client, output, lambda t: "FET_SENT" in t, 60, offset)
                     time.sleep(2.5)
                     text = output.read_bytes()[offset:].decode(errors="replace")
                     result[key] = re.findall(r"FET_CHAT (.*)", text)
+                    if step[0] == "as~":
+                        result[key] = [re.sub(r"\d+", "#", line) for line in result[key]]
                 elif step[0] == "console":
                     send(server, step[1])
                 elif step[0] == "joined":

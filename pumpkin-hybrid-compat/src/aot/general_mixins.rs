@@ -1686,6 +1686,10 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                         ("java/lang/System", "getProperty" | "lineSeparator") => {
                             "pumpkin/library/SystemProperties"
                         }
+                        // The server's clock, for a mod's or a plugin's cooldowns.
+                        ("java/lang/System", "currentTimeMillis" | "nanoTime") if !minecraft => {
+                            "pumpkin/library/HostClock"
+                        }
                         (
                             "com/google/common/collect/Interners",
                             "newWeakInterner" | "newStrongInterner",
@@ -1701,6 +1705,40 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                     };
                     let descriptor = call.name_and_type.descriptor.to_string();
                     *opcode = Opcode::Invokestatic(member_ref(target, &name, &descriptor));
+                }
+            }
+        }
+    }
+}
+
+/// `JavaPlugin.getPlugin(C.class)` and `getProvidingPlugin(C.class)` in a plugin's classes become
+/// the server's `JavaPlugin.pumpkin$plugin("C")`: a plugin's object is the server's, whose class
+/// has no literal in the module.
+pub(super) fn bukkit_plugin_lookups(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                let ops = &mut bytecode.opcodes;
+                for at in 1..ops.len() {
+                    let lookup = matches!(&ops[at].1, Opcode::Invokestatic(call)
+                        if matches!(call.name_and_type.name.as_ref(), "getPlugin" | "getProvidingPlugin")
+                            && call.name_and_type.descriptor == "(Ljava/lang/Class;)Lorg/bukkit/plugin/java/JavaPlugin;");
+                    let (Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))) = &ops[at - 1].1 else {
+                        continue;
+                    };
+                    if !lookup {
+                        continue;
+                    }
+                    let name = name.to_string();
+                    ops[at - 1].1 = Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(Cow::Owned(name))));
+                    ops[at].1 = Opcode::Invokestatic(member_ref(
+                        "org/bukkit/plugin/java/JavaPlugin",
+                        "pumpkin$plugin",
+                        "(Ljava/lang/String;)Lorg/bukkit/plugin/java/JavaPlugin;",
+                    ));
                 }
             }
         }
@@ -2335,10 +2373,13 @@ pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
                         used = true;
                         continue;
                     }
-                    // `Entity.getUUID()`: the module's `UUID`, which the server cannot make.
-                    if matches!(&*opcode, Opcode::Invokevirtual(call)
-                        if call.class_name.starts_with("net/minecraft/")
+                    // `Entity.getUUID()`: the module's `UUID`, which the server cannot make. Also a
+                    // Bukkit entity's `getUniqueId()`.
+                    if matches!(&*opcode, Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _)
+                        if (call.class_name.starts_with("net/minecraft/")
                             && call.name_and_type.name == "getUUID"
+                            || call.class_name.starts_with("org/bukkit/")
+                                && call.name_and_type.name == "getUniqueId")
                             && call.name_and_type.descriptor == "()Ljava/util/UUID;")
                     {
                         *opcode = Opcode::Invokestatic(member_ref(
