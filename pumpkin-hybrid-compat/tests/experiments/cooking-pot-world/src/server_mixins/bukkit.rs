@@ -312,6 +312,7 @@ impl Plugin for BukkitPlugin {
                 with(index, |plugin| plugin.enabled = false);
                 return Err(format!("{name}: onEnable falló"));
             }
+            register_permissions(&context, index);
             register_commands(&context, index)?;
             register_events_for(&context, index);
             Ok(())
@@ -375,7 +376,7 @@ fn register_commands(context: &Context, index: usize) -> Result<(), String> {
                 .requires(Requirement(Arc::new(move |source: &CommandSource| {
                     permission
                         .as_deref()
-                        .is_none_or(|permission| permitted(source.player_or_none(), permission))
+                        .is_none_or(|permission| permitted(source.executing_player(), permission))
                 })))
                 .executes(run())
                 .then(
@@ -457,7 +458,7 @@ impl CommandExecutor for BukkitCommand {
         let source = context.source.as_ref();
         // `Command.testPermission`: the permission message, or Bukkit's, with `<permission>`.
         if let Some(permission) = &spec.permission
-            && !permitted(source.player_or_none(), permission)
+            && !permitted(source.executing_player(), permission)
         {
             let message = spec.permission_message.clone().unwrap_or_else(|| {
                 "§cI'm sorry, but you do not have permission to perform this command. Please contact the server administrators if you believe that this is in error.".to_owned()
@@ -564,11 +565,30 @@ fn strip_codes(text: &str) -> String {
 /// `hasPermission`: the console has every permission; a player has what the plugins'
 /// `plugin.yml` grant by default (operators what is `op`), through a parent's children too,
 /// and an undeclared permission only as an operator.
-fn permitted(player: Option<&Player>, permission: &str) -> bool {
+fn permitted(player: Option<Arc<Player>>, permission: &str) -> bool {
     let Some(player) = player else {
         return true;
     };
     let op = player.permission_lvl.load() as u8 > 0;
+    let lower = permission.to_lowercase();
+    // A permission a plugin declares is in Pumpkin's registry under the plugin's namespace:
+    // Pumpkin decides, with what it grants the player and its permission event.
+    let registered = {
+        let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
+        plugins.iter().find_map(|plugin| {
+            plugin
+                .descriptor
+                .permissions
+                .iter()
+                .find(|spec| spec.name.to_lowercase() == lower && spec.default != pumpkin_hybrid_compat::aot::PermissionDefault::NotOp)
+                .map(|_| pumpkin_node(&plugin.descriptor.name, &lower))
+        })
+    };
+    if let (Some(node), Some(server)) = (registered, SERVER.get())
+        && player.has_permission(server, &node)
+    {
+        return true;
+    }
     let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
     let added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
     let declared: Vec<_> = plugins
@@ -576,15 +596,17 @@ fn permitted(player: Option<&Player>, permission: &str) -> bool {
         .flat_map(|plugin| plugin.descriptor.permissions.iter())
         .chain(added.iter())
         .collect();
-    let lower = permission.to_lowercase();
     if let Some(spec) = declared.iter().find(|spec| spec.name.to_lowercase() == lower) {
-        if spec.default.grants(op) {
+        // `not op`, which Pumpkin's defaults lack, and those added at run time.
+        if spec.default == pumpkin_hybrid_compat::aot::PermissionDefault::NotOp && spec.default.grants(op)
+            || added.iter().any(|known| known.name.to_lowercase() == lower) && spec.default.grants(op)
+        {
             return true;
         }
     } else if op {
         return true;
     }
-    // A parent the player has sets its children.
+    // A parent the player has sets its children, which Pumpkin's registry does not expand.
     declared.iter().any(|parent| {
         parent.default.grants(op)
             && parent
@@ -592,6 +614,37 @@ fn permitted(player: Option<&Player>, permission: &str) -> bool {
                 .iter()
                 .any(|(child, value)| child.to_lowercase() == lower && *value)
     })
+}
+
+/// A plugin's permission as Pumpkin's registry keeps it: `<plugin>:<node>`.
+fn pumpkin_node(plugin: &str, node: &str) -> String {
+    format!("{plugin}:{}", node.to_lowercase())
+}
+
+/// The permissions of the plugin's `plugin.yml` in Pumpkin's registry, with their defaults
+/// (`op` as any operator level) and children; `not op` stays the bridge's.
+fn register_permissions(context: &Context, index: usize) {
+    use pumpkin_hybrid_compat::aot::PermissionDefault as Bukkit;
+    use pumpkin_util::{PermissionLvl, permission::{Permission, PermissionDefault}};
+    let Some((name, specs)) = with(index, |plugin| (plugin.descriptor.name.clone(), plugin.descriptor.permissions.clone())) else {
+        return;
+    };
+    for spec in specs {
+        let default = match spec.default {
+            Bukkit::True => PermissionDefault::Allow,
+            Bukkit::False | Bukkit::NotOp => PermissionDefault::Deny,
+            Bukkit::Op => PermissionDefault::Op(PermissionLvl::One),
+        };
+        let permission = Permission {
+            node: pumpkin_node(&name, &spec.name),
+            description: String::new(),
+            default,
+            children: spec.children.iter().map(|(child, value)| (pumpkin_node(&name, child), *value)).collect(),
+        };
+        if let Err(error) = context.register_permission(permission) {
+            warn(&format!("Bukkit {name}: permiso {}: {error}", spec.name));
+        }
+    }
 }
 
 /// `ChatColor.translateAlternateColorCodes`.
@@ -1127,7 +1180,7 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                     Some(0)
                 }
                 "hasPermission" if descriptor == "(Ljava/lang/String;)Z" => {
-                    Some(i64::from(permitted(player.as_deref(), &read_string(arg(0))?)))
+                    Some(i64::from(permitted(player, &read_string(arg(0))?)))
                 }
                 "isOp" => Some(i64::from(player.is_none_or(|player| player.permission_lvl.load() as u8 > 0))),
                 // Bukkit's: whether the player's data file was there; Pumpkin marks a new player

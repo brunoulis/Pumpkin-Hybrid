@@ -2105,6 +2105,31 @@ Lo que sirve el host:
 
 Con First Join Message, Collective y Fabric API en `mods/` de la misma instancia, BetterWarps y Missing Colors dan otra vez 12/12 y 5/5, y el cliente recibe el mensaje de primera entrada del mod: los dos módulos conviven. El de los mods se carga primero, porque el código del host que prepara palabras de un mod fuera de sus llamadas usa el `Runtime` del primer módulo. El host de Bukkit crea las suyas siempre dentro de una llamada o arena de su módulo.
 
+## La API de plugins de Pumpkin frente a los parches del motor
+
+La base `a49be4bee` trae la API de plugins WASM de upstream (`pumpkin-plugin-api`, `pumpkin-wasm-host`, WIT v0.1 y v0.2). Esa API es una vista versionada del sistema de eventos, comandos y permisos de los plugins de Pumpkin, el mismo que el host usa desde Rust. Se revisaron los parches del motor para ver cuáles podrían pasar por ella.
+
+- **Puente Bukkit.** No usa ningún parche del motor: sus comandos, eventos (entrada, salida, chat, movimiento, muerte, reaparición, tick) y permisos van por la API de plugins. Los permisos de `plugin.yml` se registran ahora en el registro de permisos de Pumpkin como `<plugin>:<nodo>`, con su valor por defecto (`op` como cualquier nivel de operador) y sus hijos. `hasPermission` pregunta a Pumpkin, que tiene en cuenta lo que se ha concedido al jugador y su `PlayerPermissionCheckEvent`. El puente conserva `not op`, que Pumpkin no tiene, y la expansión de los hijos, que su registro no hace.
+- **Ganchos de mods.** De los 204 parches, la mayoría corrige comportamiento vanilla o carga datos de los JAR, y ninguna API de plugins los cubre. Los que añaden ganchos necesitan datos o momentos que la API no da:
+
+| Gancho | Evento de la API | Por qué no lo sustituye |
+| --- | --- | --- |
+| `ENTITY_JOIN_HOOK` (NeoForge) | `entity-spawn-event` | Solo se dispara para entidades nuevas, no para las que carga un chunk, y antes de que la entidad esté en el nivel; solo lleva su id. |
+| `PLAYER_LOADED_HOOK` (Fabric, Collective) | `player-join-event` | Se dispara antes del mensaje de entrada; el gancho va después, como el `ENTITY_LOAD` de vanilla. |
+| `CHUNK_UNLOAD` (Large Ore Deposits) | `chunk-unload-event` | Existe en la API, pero el motor no lo dispara (`World::unload_chunk` no tiene llamadas). |
+| `CHUNK_DATA_LOADED` y `CHUNK_DATA_SAVING` | `chunk-load-event` y `chunk-save-event` | No dan acceso a la etiqueta NBT del chunk, donde los mods guardan sus datos. |
+| `PLAYER_DROP_HOOK`, `FINISH_USING_ITEM_HOOK` | `player-drop-item-event`, `player-item-consume-event` | Solo llevan el nombre y la cantidad del ítem, no la entidad soltada ni la pila. |
+| Mixins (`WIRE_HOOKS`, `ANVIL_RESULT_HOOK`, `END_CITY_LAYOUT`, `SAVE_HOOKS`), generación, registros de bloques | — | La API no expone código interno, generación ni registros. |
+
+Cuando upstream dispare `chunk-unload-event` o añada esos datos, esos ganchos podrán dejar de ser parches. Mientras tanto, se quedan como están.
+
+**Un plugin WASM junto a los mods y los plugins compilados.** El host carga también los plugins WASM de `plugins/` con el `WasmPluginLoader` de upstream y `init_plugins`, como el binario de Pumpkin. `tests/fixtures/wasm-coexistence-probe` es un plugin de la API v0.1 que saluda al entrar, responde a `/wasmping` y concede `bw.use` de BetterWarps desde `PlayerPermissionCheckEvent`. En una instancia con ese plugin, BetterWarps y First Join Message con Collective (escenario `wasm` de `bukkit_plugins.py`, solo Pumpkin):
+- al entrar, el cliente recibe el saludo del plugin WASM y el mensaje de primera entrada del mod;
+- `/wasmping` responde `pong from wasm`;
+- un jugador sin operador puede usar `/warp`, porque el plugin WASM le concede `bw.use` a través del registro de Pumpkin, mientras `/setwarp` sigue prohibido.
+
+Añadir el host WASM destapó que la serie de parches rompía su compilación: `java-dynamic-recipe-book` hizo privados campos de `CRecipeBookAdd`, y `fabric-scoreboard-persistence` añadió un campo privado a `Team` y volvió opcional su color. El binario de upstream (`crates/pumpkin`) no compilaba con la serie, y la CI no lo detectaba porque no construye ese crate. El parche `pumpkin-wasm-host-compat`, el último de la serie, añade `Team::new` y adapta las dos llamadas de los hosts v0.1 y v0.2.
+
 ## Varios plugins Bukkit en una instancia Fabric
 
 `check-content-aot` muestra cada JAR de anuncios que puede traducir y rechaza dos descriptores con el mismo nombre, incluso si difieren solo en mayúsculas. `run-content-aot` prepara un módulo por plugin. Los callbacks de un mismo evento se ejecutan de `NORMAL` a `HIGHEST`, en orden de activación dentro de cada prioridad. El último cambio determina el mensaje. Descargar un plugin retira sus callbacks sin retirar los de los demás.

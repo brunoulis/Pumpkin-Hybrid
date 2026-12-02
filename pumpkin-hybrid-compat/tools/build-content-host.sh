@@ -228,6 +228,9 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-forgeendertech-
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-stop-destroy-after-abort.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/neoforge-entity-join-hook.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-player-equipment-nbt.patch"
+# Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
+# constructor, a team's optional colour).
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

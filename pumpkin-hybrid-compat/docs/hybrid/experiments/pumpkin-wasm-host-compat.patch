@@ -1,0 +1,178 @@
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -940,6 +940,36 @@ pub struct Team {
+ }
+
+ impl Team {
++    /// A team from the fields upstream's plugin API sets: its death messages are always shown
++    /// and it has no text the scoreboard imported, as a new team.
++    #[must_use]
++    #[allow(clippy::too_many_arguments)]
++    pub fn new(
++        name: String,
++        display_name: TextComponent,
++        options: i8,
++        nametag_visibility: NameTagVisibility,
++        collision_rule: CollisionRule,
++        color: Option<NamedColor>,
++        player_prefix: TextComponent,
++        player_suffix: TextComponent,
++        players: Vec<String>,
++    ) -> Self {
++        Self {
++            name,
++            display_name,
++            options,
++            nametag_visibility,
++            death_message_visibility: NameTagVisibility::Always,
++            imported_text: ImportedText::default(),
++            collision_rule,
++            color,
++            player_prefix,
++            player_suffix,
++            players,
++        }
++    }
++
+     pub(crate) const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
+     pub(crate) const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
+
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/generated_packets.rs b/crates/pumpkin-wasm-host-v0_1/src/generated_packets.rs
+--- a/crates/pumpkin-wasm-host-v0_1/src/generated_packets.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/generated_packets.rs
+@@ -675,10 +675,10 @@ pub fn serialize_java_packet(
+             Some(buf.into())
+         }
+         ClientboundPacket::CRecipeBookAdd(data) => {
+-            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd {
+-                replace: data.replace.try_into().unwrap(),
+-                dynamic_recipes: &[],
+-            };
++            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
++                data.replace.try_into().unwrap(),
++                &[],
++            );
+             let mut buf = Vec::new();
+             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                 .unwrap();
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/scoreboard.rs b/crates/pumpkin-wasm-host-v0_1/src/scoreboard.rs
+--- a/crates/pumpkin-wasm-host-v0_1/src/scoreboard.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/scoreboard.rs
+@@ -747,11 +747,11 @@ fn map_team_settings(
+         options |= 0x02;
+     }
+
+-    Ok(Team {
++    Ok(Team::new(
+         name,
+         display_name,
+         options,
+-        nametag_visibility: match settings.nametag_visibility {
++        match settings.nametag_visibility {
+             NametagVisibility::Always => pumpkin_core::world::scoreboard::NameTagVisibility::Always,
+             NametagVisibility::Never => pumpkin_core::world::scoreboard::NameTagVisibility::Never,
+             NametagVisibility::HideForOtherTeams => {
+@@ -761,7 +761,7 @@ fn map_team_settings(
+                 pumpkin_core::world::scoreboard::NameTagVisibility::HideForOwnTeam
+             }
+         },
+-        collision_rule: match settings.collision_rule {
++        match settings.collision_rule {
+             CollisionRule::Always => pumpkin_core::world::scoreboard::CollisionRule::Always,
+             CollisionRule::Never => pumpkin_core::world::scoreboard::CollisionRule::Never,
+             CollisionRule::PushOtherTeams => {
+@@ -771,11 +771,11 @@ fn map_team_settings(
+                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
+             }
+         },
+-        color: map_named_color(settings.color),
++        Some(map_named_color(settings.color)),
+         player_prefix,
+         player_suffix,
+-        players: Vec::new(),
+-    })
++        Vec::new(),
++    ))
+ }
+
+ const fn map_named_color(
+@@ -848,7 +848,8 @@ fn map_team_to_settings(
+         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
+     };
+
+-    let color = map_named_color_rev(team.color);
++    // A team without a colour (vanilla's `reset`), which the API has no name for, as white.
++    let color = team.color.map_or(pumpkin::plugin::common::NamedColor::White, map_named_color_rev);
+
+     Ok(TeamSettings {
+         display_name,
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/generated_packets.rs b/crates/pumpkin-wasm-host-v0_2/src/generated_packets.rs
+--- a/crates/pumpkin-wasm-host-v0_2/src/generated_packets.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/generated_packets.rs
+@@ -675,10 +675,10 @@ pub fn serialize_java_packet(
+             Some(buf.into())
+         }
+         ClientboundPacket::CRecipeBookAdd(data) => {
+-            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd {
+-                replace: data.replace.try_into().unwrap(),
+-                dynamic_recipes: &[],
+-            };
++            let p = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
++                data.replace.try_into().unwrap(),
++                &[],
++            );
+             let mut buf = Vec::new();
+             pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                 .unwrap();
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/scoreboard.rs b/crates/pumpkin-wasm-host-v0_2/src/scoreboard.rs
+--- a/crates/pumpkin-wasm-host-v0_2/src/scoreboard.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/scoreboard.rs
+@@ -817,11 +817,11 @@ fn map_team_settings(
+         options |= 0x02;
+     }
+
+-    Ok(Team {
++    Ok(Team::new(
+         name,
+         display_name,
+         options,
+-        nametag_visibility: match settings.nametag_visibility {
++        match settings.nametag_visibility {
+             NametagVisibility::Always => pumpkin_core::world::scoreboard::NameTagVisibility::Always,
+             NametagVisibility::Never => pumpkin_core::world::scoreboard::NameTagVisibility::Never,
+             NametagVisibility::HideForOtherTeams => {
+@@ -831,7 +831,7 @@ fn map_team_settings(
+                 pumpkin_core::world::scoreboard::NameTagVisibility::HideForOwnTeam
+             }
+         },
+-        collision_rule: match settings.collision_rule {
++        match settings.collision_rule {
+             CollisionRule::Always => pumpkin_core::world::scoreboard::CollisionRule::Always,
+             CollisionRule::Never => pumpkin_core::world::scoreboard::CollisionRule::Never,
+             CollisionRule::PushOtherTeams => {
+@@ -841,11 +841,11 @@ fn map_team_settings(
+                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
+             }
+         },
+-        color: map_named_color(settings.color),
++        Some(map_named_color(settings.color)),
+         player_prefix,
+         player_suffix,
+-        players: Vec::new(),
+-    })
++        Vec::new(),
++    ))
+ }
+
+ const fn map_named_color(
+@@ -918,7 +918,8 @@ fn map_team_to_settings(
+         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
+     };
+
+-    let color = map_named_color_rev(team.color);
++    // A team without a colour (vanilla's `reset`), which the API has no name for, as white.
++    let color = team.color.map_or(pumpkin::plugin::common::NamedColor::White, map_named_color_rev);
+
+     Ok(TeamSettings {
+         display_name,

@@ -1,0 +1,17 @@
+# A WASM plugin for Pumpkin's plugin API (v0.1) that runs beside compiled mods and Bukkit
+# plugins: `/wasmping`, a greeting on join, and `bw.use` of BetterWarps granted through
+# `PlayerPermissionCheckEvent`. Built inside the patched checkout with
+#   cargo build --release --target wasm32-wasip2 --manifest-path tests/fixtures/wasm-coexistence-probe/Cargo.toml
+[package]
+name = "wasm-coexistence-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pumpkin-plugin-api = { path = "../../../../crates/pumpkin-plugin-api" }
+
+[workspace]

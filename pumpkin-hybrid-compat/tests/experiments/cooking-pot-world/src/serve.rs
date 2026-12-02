@@ -470,16 +470,22 @@ pub async fn run(
     config.advanced.networking.lan_broadcast.enabled = false;
     config.advanced.networking.management.enabled = false;
     config.telemetry.enabled = false;
+    let mut loaders_dyn: Vec<Arc<dyn PluginLoader>> = loaders
+        .iter()
+        .cloned()
+        .map(|loader| loader as Arc<dyn PluginLoader>)
+        .collect();
+    // Pumpkin's WASM plugins in `plugins/`, through its versioned plugin API, as upstream's
+    // binary loads them.
+    loaders_dyn.push(Arc::new(pumpkin_wasm_host::WasmPluginLoader::new(
+        config.advanced.plugins.verify_signatures,
+    )));
     let app = PumpkinServer::new_with_content(
         config.basic,
         config.advanced,
         config.telemetry,
         VanillaData::load(),
-        loaders
-            .iter()
-            .cloned()
-            .map(|loader| loader as Arc<dyn PluginLoader>)
-            .collect(),
+        loaders_dyn,
         ServerContent {
             additional_dimensions: extensions.dimensions.entries,
             datapacks: extensions.datapacks,
@@ -493,6 +499,8 @@ pub async fn run(
     for loader in loaders {
         loader.activate(&app).await?;
     }
+    // Pumpkin's own plugins in `plugins/` (WASM), which its plugin manager finds by file.
+    app.init_plugins().await;
     super::server_mixins::server_started(&app.server);
     if let Some(demo) = demo {
         let world = load_test_chunk(&app.server).await?;

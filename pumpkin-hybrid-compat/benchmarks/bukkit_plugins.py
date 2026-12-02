@@ -26,6 +26,17 @@ from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
 SCENARIOS = {
+    # Pumpkin only: a WASM plugin of Pumpkin's API (tests/fixtures/wasm-coexistence-probe)
+    # beside BetterWarps and Fabric mods. It greets the player, answers `/wasmping` and grants
+    # BetterWarps' `bw.use`, which the bridge asks Pumpkin's registry for.
+    "wasm": [
+        [
+            ("joined",),
+            ("as", "wasmping"),
+            ("as", "warp nowhere"),
+            ("as", "setwarp here"),
+        ],
+    ],
     # Missing Colors 3.1.1, which depends on PuddingAPI and calls its classes: colour and
     # formatting codes in chat for operators, PuddingAPI's command.
     "colors": [
@@ -166,6 +177,10 @@ if mode == "pumpkin" and os.environ.get("EXTRA_MODS"):
         shutil.copy2(jar, folder / "mods")
 for jar in sorted(Path(os.environ["PLUGINS"]).glob("*.jar")):
     shutil.copy2(jar, folder / "plugins")
+# Pumpkin's own WASM plugins only run on Pumpkin.
+if mode == "pumpkin":
+    for wasm in sorted(Path(os.environ["PLUGINS"]).glob("*.wasm")):
+        shutil.copy2(wasm, folder / "plugins")
 port = free_port()
 if mode == "paper":
     paper = Path(os.environ["PAPER"])
@@ -176,7 +191,8 @@ if mode == "paper":
                os.environ["PAPER_JAR"], "--nogui"]
 else:
     # Creative, as Paper's `gamemode`: a player teleported up does not die falling.
-    (folder / "pumpkin.toml").write_text('seed = "20261119"\ndefault_gamemode = "Creative"\n')
+    (folder / "pumpkin.toml").write_text('seed = "20261119"\ndefault_gamemode = "Creative"\n'
+                                         + os.environ.get("PUMPKIN_TOML", ""))
     command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
 (folder / "server.properties").write_text(
     f"server-port={port}\nonline-mode=false\ndifficulty=peaceful\nspawn-protection=0\n"
@@ -234,6 +250,7 @@ result["files"] = {
     str(path.relative_to(folder)): path.read_text(errors="replace")
     for path in sorted((folder / "plugins").rglob("*"))
     if path.is_file() and path.suffix in (".yml", ".yaml", ".json", ".txt")
+    and len(path.relative_to(folder / "plugins").parts) > 1
     and path.relative_to(folder / "plugins").parts[0] not in ("bStats", "spark", ".paper-remapped")
 }
 print(mode, json.dumps(result, indent=1), flush=True)
