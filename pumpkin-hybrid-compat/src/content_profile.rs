@@ -636,6 +636,7 @@ impl ContentProfile {
                 }
             }
         }
+        let bukkit_code = code_plugins(instance, command_blocker.as_deref())?;
         Ok(ContentPlan {
             loader,
             pot,
@@ -655,7 +656,7 @@ impl ContentProfile {
             dimension_fixer: runtimes.get("dimensionfixer").cloned(),
             neoforge_code,
             forge: declared == Loader::Forge,
-            bukkit_code: code_plugins(instance)?,
+            bukkit_code,
         })
     }
 
@@ -1177,12 +1178,13 @@ impl ContentProfile {
 
 /// The plugins of `plugins/` that run compiled whole: a valid `plugin.yml` the announcement
 /// profile does not take. A missing dependency or a later `api-version` is an error naming it.
-fn code_plugins(instance: &Path) -> Result<Vec<PathBuf>> {
+/// `pilot`, the CommandBlocker JAR that its own pilot runs, is not one of them.
+fn code_plugins(instance: &Path, pilot: Option<&Path>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut descriptors = Vec::new();
     for path in jars(instance, "plugins")? {
         let jar = instance.join(&path);
-        if inspect_bukkit(&jar).is_ok() {
+        if inspect_bukkit(&jar).is_ok() || pilot == Some(path.as_path()) {
             continue;
         }
         if let Ok(descriptor) = crate::aot::PluginDescriptor::read(&jar) {
@@ -3046,13 +3048,19 @@ mod tests {
             jar.finish().unwrap();
         };
         write("addon.jar", "name: Addon\nmain: a.Addon\nversion: '1'\napi-version: '1.20'\ndepend: [Base]\n");
-        let error = code_plugins(scratch.path()).unwrap_err().to_string();
+        let error = code_plugins(scratch.path(), None).unwrap_err().to_string();
         assert!(error.contains("addon.jar") && error.contains("Base"), "{error}");
         write("base.jar", "name: Base\nmain: b.Base\nversion: '1'\n");
-        assert_eq!(code_plugins(scratch.path()).unwrap().len(), 2);
+        assert_eq!(code_plugins(scratch.path(), None).unwrap().len(), 2);
         write("future.jar", "name: Future\nmain: c.Future\nversion: '1'\napi-version: '27.1'\n");
         // A later `api-version` is not a plugin this server runs: it is left for the profile.
-        assert_eq!(code_plugins(scratch.path()).unwrap().len(), 2);
+        assert_eq!(code_plugins(scratch.path(), None).unwrap().len(), 2);
+        // The JAR of the CommandBlocker pilot runs through that pilot only.
+        let pilot = Path::new("plugins/base.jar");
+        let error = code_plugins(scratch.path(), Some(pilot)).unwrap_err().to_string();
+        assert!(error.contains("addon.jar") && error.contains("Base"), "{error}");
+        fs::remove_file(plugins.join("addon.jar")).unwrap();
+        assert!(code_plugins(scratch.path(), Some(pilot)).unwrap().is_empty());
     }
 
     #[test]
