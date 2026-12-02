@@ -1,0 +1,18 @@
+# A WASM plugin for Pumpkin's plugin API that records every tick's duration from
+# `ServerTickEndEvent` and logs them 200 at a time as `TICKS <first tick> <µs,µs,...>`.
+# benchmarks/server_perf.py loads it with TICKS=<the .wasm>. Built inside the patched checkout with
+#   cargo build --release --target wasm32-wasip2 --manifest-path tests/fixtures/wasm-tick-recorder/Cargo.toml
+[package]
+name = "wasm-tick-recorder"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pumpkin-plugin-api = { path = "../../../../crates/pumpkin-plugin-api" }
+tracing = "0.1"
+
+[workspace]

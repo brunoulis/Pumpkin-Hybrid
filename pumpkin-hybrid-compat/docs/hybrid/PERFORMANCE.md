@@ -380,3 +380,55 @@ Con dos clientes Java en `level_0` se repitieron tres rondas alternadas de cada 
 
 En las aperturas en frío Pumpkin tardó de 2,16 a 2,24 ms por tick. Con dos jugadores Pumpkin usa un 64 % menos de memoria que Fabric y tarda un 12 % menos por tick, con algo más de CPU. Las cifras de dos jugadores de la sección anterior se tomaron con distancias distintas y quedan sustituidas por estas.
 
+
+## Pumpkin frente a Paper y NeoForge (02-12-2026)
+
+`benchmarks/server_perf.py` arranca Paper 26.3 build 205, NeoForge 26.3.0.113 o Pumpkin con el host optimizado (`[profile.perf]`). Todos usan semilla 20261119, modo creativo y distancias de visión y simulación de 5. Mide arranque, RSS y CPU en reposo, y luego con un cliente Fabric 26.3 quieto, tras 20 s de asentamiento. Termina con `tick query`. `DIFFICULTY` elige `peaceful` (por defecto) o `normal`. Pumpkin crea el mundo en Normal aunque `pumpkin.toml` diga otra cosa, porque `default_difficulty` no se aplica al crearlo. Por eso el banco le manda `difficulty` por consola al arrancar. Escenarios:
+- **Plugins**: BetterWarps, JoinMessage, TPSpawn, PuddingAPI y Missing Colors.
+- **Mods**: Collective, FallingTree y Villager Names.
+
+El cliente renderiza por software (llvmpipe), que abre un hilo por núcleo. Con prioridad normal le quita núcleos al servidor. Pumpkin reparte cada tick entre tantos hilos de simulación como CPUs, y un tick espera al hilo más lento. Por eso los picos le afectaban más que a Paper: P95 de 5,3 ms frente a 1,7 ms en pacífico. Las cifras siguientes se tomaron con el cliente a `nice 19` y `LP_NUM_THREADS=2`, que es justo para los tres servidores. Una ejecución por caso. MSPT, P50 y P95 en ms; CPU en % de un núcleo; RSS con el jugador, en MiB; arranque en s.
+
+| Pacífico | MSPT | P50 | P95 | CPU | RSS | Arranque |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paper | 1,3 | 1,2 | 1,7 | 9,9 | 1.229 | 10,7 |
+| Pumpkin | 1,41 | 1,40 | 1,64 | 7,8 | 211 | 0,1 |
+| NeoForge | 2,1 | 2,1 | 2,8 | 17,9 | 1.006 | 10,0 |
+| Paper con plugins | 1,3 | 1,3 | 1,8 | 11,7 | 1.854 | 16,4 |
+| Pumpkin con plugins | 1,29 | 1,27 | 1,52 | 7,8 | 221 | 0,1 |
+| NeoForge con mods | 2,0 | 1,9 | 2,6 | 17,0 | 1.010 | 11,2 |
+| Pumpkin con mods | 1,27 | 1,23 | 1,58 | 7,7 | 230 | 0,2 |
+
+| Normal, con monstruos | MSPT | P50 | P95 | CPU | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Paper | 2,0 | 1,8 | 2,6 | 9,9 | 1.250 |
+| Pumpkin | 2,69 | 2,38 | 4,49 | 11,2 | 212 |
+| NeoForge | 3,1 | 2,9 | 4,1 | 17,3 | 1.061 |
+| Paper con plugins | 1,8 | 1,7 | 2,3 | 14,1 | 1.587 |
+| Pumpkin con plugins | 2,61 | 2,43 | 3,68 | 10,9 | 225 |
+| NeoForge con mods | 3,2 | 2,9 | 4,2 | 18,0 | 957 |
+| Pumpkin con mods | 2,67 | 2,45 | 3,88 | 10,9 | 233 |
+
+Resultados:
+- **En pacífico.** Pumpkin iguala a Paper y es más rápido que NeoForge. Usa menos CPU, entre 5 y 8 veces menos memoria y arranca en 0,1 s.
+- **Con monstruos.** Pumpkin tarda un 35 % más que Paper por tick, pero sigue por delante de NeoForge.
+- **Plugins y mods compilados.** No añaden un coste medible al tick y suman de 10 a 20 MiB.
+- **Ajuste del pool de simulación.** Restringir la afinidad del proceso reduce los hilos de simulación y la CPU, pero se descarta: el multihilo del motor se mantiene.
+
+### Tiempo de cada tick
+
+El plugin WASM `tests/fixtures/wasm-tick-recorder` escucha `ServerTickEndEvent` de la API de plugins de Pumpkin. Guarda la duración de cada tick y la escribe en el log cada 200 ticks. No toca el motor ni el host. `server_perf.py` lo carga con `TICKS=<.wasm>`, y `benchmarks/tick_times.py <measure.log>` da los percentiles y la posición de los ticks lentos (más del doble de la mediana) dentro del ciclo de 20 ticks.
+- Sin jugadores, un tick tarda 0,2 ms. Con el jugador, el P50 sube a 1,3 ms en pacífico y a 2,4–2,8 ms en normal.
+- Los ticks lentos se reparten por igual entre las 20 posiciones, así que no los causa una tarea periódica.
+- Con el cliente a prioridad normal llegaban en rachas de ticks seguidos. Dentro del proceso no había competencia: en régimen estable, la generación de chunks y los hilos `Compute` estaban al 0 %. Con el cliente a `nice 19` los ticks lentos bajan en pacífico del 17,6 % (527 de 3.000) al 1,7 % (30 de 1.800).
+
+### La IA de los monstruos
+
+Un muestreo con `eu-stack` del hilo de simulación, en normal, situaba un 40 % del tiempo ocupado en una llamada al sistema dentro de `BorrowedGoal::drop` (`entity/ai/goal/goal_selector.rs`, upstream `a1867b33c`). Al devolver cada objetivo de IA llama a `Condvar::notify_all`, que en Linux hace siempre `futex_wake`, aunque no espere nadie. Se probó en local un contador `waiters` en `GoalSlot`, protegido por el mismo mutex: quien espera lo incrementa antes de `wait` y lo decrementa al despertar, y `drop` solo notifica si es mayor que cero. Comparación con el registro de ticks, dos rondas alternadas por caso:
+
+| Pumpkin vanilla | Sin el cambio, MSPT | Con el contador, MSPT | Sin el cambio, P50 por tick | Con el contador, P50 por tick |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 2,69 y 2,87 | 2,26 y 2,33 | 2,32 y 2,42 | 2,09 y 2,00 |
+| Pacífico | 1,41 y 1,38 | 1,36 y 1,30 | 1,26 y 1,22 | 1,30 y 1,21 |
+
+Con monstruos el tick baja entre un 11 % y un 17 %; en pacífico no cambia. El cambio es de upstream y no se aplica en la serie de parches. Queda anotado en la [fila 13](ROADMAP.md) para proponerlo a Pumpkin o comprobar si una actualización lo resuelve.

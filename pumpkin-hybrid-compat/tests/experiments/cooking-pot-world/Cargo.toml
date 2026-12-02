@@ -24,6 +24,13 @@ opt-level = 2
 [profile.dev.package.pumpkin-util]
 opt-level = 2
 
+# For performance measurements: release code in many units and incremental, which keeps each
+# rustc's memory lower than `--release` (whose `pumpkin_data` stalled a 15 GiB machine).
+[profile.perf]
+inherits = "release"
+incremental = true
+codegen-units = 256
+
 [dependencies]
 futures-util = "0.3"
 http-body-util = "0.1"
