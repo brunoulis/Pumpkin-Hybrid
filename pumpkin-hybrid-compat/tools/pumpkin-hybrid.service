@@ -1,0 +1,21 @@
+# Pumpkin Hybrid as a systemd service. Copy it to /etc/systemd/system/, adjust the user, the
+# directory and the port, then: systemctl daemon-reload && systemctl enable --now pumpkin-hybrid
+[Unit]
+Description=Pumpkin Hybrid
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pumpkin
+WorkingDirectory=/opt/pumpkin-hybrid
+ExecStart=/opt/pumpkin-hybrid/pumpkin-hybrid-compat run-content-aot partida ./pumpkin-hybrid-content-host 25565
+# Ten times the CPU share of an ordinary service when the machine is saturated: it cut the worst
+# ticks (36-58 ms to 22-24 ms) beside a load on every core. It does not stop that load from slowing
+# the tick through shared cores and memory: keep heavy work off the server's machine.
+CPUWeight=1000
+# systemctl stop sends SIGTERM, which saves the world and stops: give the save time.
+TimeoutStopSec=120
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -454,3 +454,19 @@ Las dos primeras filas y las dos últimas son dos tandas distintas; cada una com
 Pumpkin crea cada mundo en Normal y solo lee `default_difficulty` en su hub de gestión. El servidor dedicado de vanilla, en cambio, aplica la `difficulty` de `server.properties` en cada arranque (`forceDifficulty`), aunque `/difficulty` la haya cambiado. El host hace ahora lo mismo con `default_difficulty` justo después de construir el servidor (`force_difficulty` en `serve.rs`), sin parchear el motor. En hardcore no hace nada, porque Pumpkin ya fuerza Difícil y lo bloquea al cargar el mundo. El ticker ya está en marcha y escribe en el mismo `LevelData` (identificadores de mapa, comerciante ambulante), así que el cambio se hace con `rcu`, que reintenta si otro hilo escribió entre medias, en lugar de leer, clonar y guardar.
 
 Con `default_difficulty = "Peaceful"` el `level.dat` queda en 0 y el P50 por tick es de 1,39 ms. Con `"Normal"` queda en 2 y el P50 es de 2,60 ms. Las dos cifras coinciden con las mediciones anteriores, que ponían la dificultad por consola.
+
+### Prioridad de CPU en el despliegue
+
+El paquete incluye `pumpkin-hybrid.service`, una unidad de systemd. El lanzador hace `exec` del host, así que el proceso principal del servicio es el host. Al parar el servicio, systemd le manda SIGTERM y el host guarda todas las dimensiones y termina con código 0, en menos de un segundo con este mundo. Con la entrada estándar en `/dev/null` sigue funcionando. Se comprobó con un servicio transitorio de usuario con las mismas opciones.
+
+Antes de elegir sus opciones se midió qué protege el tick de otra carga en la misma máquina. Como carga se usó el cliente con render por software, que ocupa todos los núcleos. El cliente iba en su propio cgroup, con dos rondas en dificultad normal:
+
+| Carga junto al servidor | Media por tick (ms) | P95 (ms) |
+| --- | ---: | ---: |
+| Cliente con prioridad normal y todos sus hilos | 3,60 a 3,83 | 8,5 a 8,7 |
+| Servidor con `CPUWeight=1000` | 3,60 a 3,76 | 7,6 a 8,0 |
+| Cliente a `nice 5` (la misma proporción que `Nice=-5` en el servidor) | 3,63 a 3,92 | 8,7 a 9,4 |
+| Cliente a `nice 19` | 3,68 a 3,77 | 8,6 a 9,0 |
+| Cliente con prioridad normal y 2 hilos de render (`LP_NUM_THREADS=2`) | 2,66 a 2,68 | 4,2 a 4,3 |
+
+La prioridad no protege el tick, ni siquiera con la máxima diferencia. La carga lo frena porque ocupa todos los núcleos, incluido el hermano SMT de cada uno, y la caché y la memoria. No es una cuestión de reparto de tiempo de CPU. Lo que protege el tick es que la otra carga deje núcleos libres. La unidad mantiene `CPUWeight=1000`, que bajó los peores ticks de 36–58 ms a 22–24 ms y da prioridad al servidor cuando la máquina se satura. No incluye `Nice`, porque no cambió nada.

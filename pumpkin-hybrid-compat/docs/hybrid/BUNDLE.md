@@ -14,4 +14,6 @@ Configura en tu lanzador de Minecraft un perfil 26.3 con Fabric Loader 0.20.1, e
 
 Si la instancia carga modelos de entidades Filament admitidos, el servidor genera y ofrece el paquete de recursos al conectar por Java 26.3. El cliente puede aceptarlo desde Minecraft. La descarga usa el mismo puerto que el juego para conexiones directas.
 
+Para dejarlo como servicio, el paquete trae `pumpkin-hybrid.service`. Cópialo a `/etc/systemd/system/` y ajusta en él el usuario, el directorio y el puerto. Después ejecuta `systemctl daemon-reload` y `systemctl enable --now pumpkin-hybrid`. `systemctl stop pumpkin-hybrid` guarda el mundo antes de parar. Haz el primer arranque a mano, con los comandos de arriba: el que compila los módulos necesita `cc`. El servidor reparte cada tick entre varios hilos, así que conviene que en la misma máquina no corran otras cargas que ocupen todos los núcleos.
+
 Puedes editar `partida/pumpkin.toml` después del primer arranque. Para una selección propia, crea otra carpeta con `mods/` y `plugins/`, copia los JAR admitidos y usa `check-content-aot` para comprobar el inventario. `BUILD-INFO` identifica las revisiones del código con las que se compilaron los binarios. [Código y matriz de compatibilidad](https://github.com/brunoulis/Pumpkin-Hybrid/tree/feature/compat-runtime/pumpkin-hybrid-compat)
