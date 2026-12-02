@@ -432,3 +432,19 @@ Un muestreo con `eu-stack` del hilo de simulación, en normal, situaba un 40 % d
 | Pacífico | 1,41 y 1,38 | 1,36 y 1,30 | 1,26 y 1,22 | 1,30 y 1,21 |
 
 Con monstruos el tick baja entre un 11 % y un 17 %; en pacífico no cambia. El cambio es de upstream y no se aplica en la serie de parches. Queda anotado en la [fila 13](ROADMAP.md) para proponerlo a Pumpkin o comprobar si una actualización lo resuelve.
+
+### Asignador y perfil de compilación del host
+
+El binario del host decide el asignador de memoria y el perfil de compilación de todo el servidor, Pumpkin incluido, sin tocar el motor. Se probaron dos cambios frente al host con el perfil `perf` (release, 256 unidades, sin LTO) y el asignador de glibc, con el mismo banco, el registro de ticks y dos rondas alternadas por caso. Media y P50 por tick en ms, RSS con el jugador en MiB.
+
+| Pumpkin vanilla | Media en normal | P50 en normal | Media en pacífico | RSS |
+| --- | ---: | ---: | ---: | ---: |
+| glibc, `perf` | 2,64 y 2,87 | 2,45 y 2,54 | 1,38 y 1,42 | 225 |
+| mimalloc, `perf` | 2,44 y 2,49 | 2,20 y 2,21 | 1,28 y 1,46 | 460 |
+| glibc, `perf` | 2,53 y 2,71 | 2,39 y 2,38 | 1,46 y 1,33 | 225 |
+| glibc, `perf-lto` | 2,53 y 2,43 | 2,29 y 2,19 | 1,43 y 1,52 | 225 |
+
+Las dos primeras filas y las dos últimas son dos tandas distintas; cada una compara con su propia referencia.
+
+- **mimalloc** (`--features mimalloc`) acorta el tick con monstruos un 10 %, pero duplica la memoria con un jugador: de 225 a 460 MiB, y de 110 a 140 MiB en reposo. Con `MIMALLOC_PURGE_DELAY=0` la memoria baja a 389 MiB, pero se pierde la ganancia (media de 2,81 ms). Sin páginas grandes ni reserva anticipada no baja (456 MiB). Como la memoria es la mayor ventaja de Pumpkin frente a los servidores Java, la opción existe pero queda desactivada.
+- **LTO thin con 16 unidades** (`--profile perf-lto`) da como mucho un 4–8 % en el P50 con monstruos, dentro del ruido entre rondas, y nada en pacífico. No cambia la memoria. Tarda 35 minutos en compilar con un trabajo, frente a 10–12 del perfil `perf` incremental. El release de upstream usa LTO completo con una unidad, que no cabe en la máquina de 15 GiB.

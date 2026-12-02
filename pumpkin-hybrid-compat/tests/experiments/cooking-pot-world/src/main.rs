@@ -1,3 +1,7 @@
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod advancements;
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;

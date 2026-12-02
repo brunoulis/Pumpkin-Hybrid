@@ -11,6 +11,8 @@ publish = false
 # The pinned dynamic registry draft predates some host plugin and entity hooks.
 default = ["registry-draft"]
 registry-draft = []
+# mimalloc as the global allocator of the whole server (Pumpkin included), for measurements.
+mimalloc = ["dep:mimalloc"]
 
 [profile.dev]
 debug = false
@@ -31,7 +33,14 @@ inherits = "release"
 incremental = true
 codegen-units = 256
 
+# Thin LTO over 16 units per crate: close to upstream's fat-LTO release at a fraction of its memory.
+[profile.perf-lto]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 [dependencies]
+mimalloc = { version = "0.1", optional = true, default-features = false }
 futures-util = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
