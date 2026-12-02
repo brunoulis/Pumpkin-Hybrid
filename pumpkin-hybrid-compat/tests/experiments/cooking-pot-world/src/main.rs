@@ -926,7 +926,6 @@ async fn run() -> Result<()> {
         pumpkin_core::block::registry::install_dynamic_behaviours(crystals)?;
     }
     server_mixins::install_collective()?;
-    server_mixins::bukkit::install(&bukkit_code)?;
     midnight::install_from_mods()?;
     if neoforge_jars.is_empty() {
         server_mixins::install(&code_jars, None)?;
@@ -934,6 +933,9 @@ async fn run() -> Result<()> {
         server_mixins::install(&neoforge_jars, Some(fml))?;
         entities.extend(server_mixins::mod_block_entities());
     }
+    // After the mods' module, whose runtime is the process's first: the host's code that
+    // builds a mod's words outside its calls keeps using it.
+    server_mixins::bukkit::install(&bukkit_code)?;
     // The range a mod's `DimensionType` handlers give a vanilla dimension type, over what a
     // data JAR gave it, as a mixin's value wins over the codec's.
     for (id, min_y, height) in server_mixins::dimension_ranges() {

@@ -231,7 +231,8 @@ pub(crate) fn loaders() -> Vec<PilotLoader> {
         .collect()
 }
 
-/// The plugin's object: one constant, as Java's single instance.
+/// The plugin's object: one constant, as Java's single instance. Its word is the module's
+/// wrapper of the handle, so it is made inside one of the module's calls or arenas.
 fn plugin_word(index: usize) -> i64 {
     constant(Object::BukkitPlugin(index), |known| {
         matches!(known, Object::BukkitPlugin(other) if *other == index)
@@ -289,10 +290,11 @@ impl Plugin for BukkitPlugin {
             })
             .ok_or("plugin Bukkit desconocido")?;
             tracing::info!("[{name}] Loading {name}");
-            let this = plugin_word(index);
-            // What the constructor and `onEnable` keep stays, as the plugin's own fields.
+            // What the constructor and `onEnable` keep stays, as the plugin's own fields. The
+            // plugin's word is made in the module's arena: its wrapper is this module's.
             let ran = module
                 .in_permanent_arena(|| {
+                    let this = plugin_word(index);
                     for method in ["<init>", "onLoad"] {
                         if module.has(&main, method, "()V")
                             && !report(&format!("{name}.{method}"), module.call(&main, method, "()V", &[this]).ok())
@@ -333,9 +335,8 @@ impl Plugin for BukkitPlugin {
             .ok_or("plugin Bukkit desconocido")?;
             tracing::info!("[{name}] Disabling {name}");
             if module.has(&main, "onDisable", "()V") {
-                let this = plugin_word(index);
                 let outcome = module
-                    .in_permanent_arena(|| module.call(&main, "onDisable", "()V", &[this]).ok())
+                    .in_permanent_arena(|| module.call(&main, "onDisable", "()V", &[plugin_word(index)]).ok())
                     .ok()
                     .flatten();
                 report(&format!("{name}.onDisable"), outcome);

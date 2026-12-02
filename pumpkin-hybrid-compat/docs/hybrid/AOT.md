@@ -2056,6 +2056,55 @@ Durante la primera solicitud de ambos chunks, el proceso Fabric registró 722 Mi
 
 El inventario del JAR completo supera `amplified_nether:math/sloped_cheese` y `amplified_nether:math/base_3d_noise`.
 
+## Plugins Bukkit compilados enteros
+
+Fila 11. Un plugin Bukkit, Spigot o Paper que el perfil de anuncios no admite se compila entero con el frontend general, como un mod NeoForge, y el host sirve la API de la plataforma sobre los objetos de Pumpkin. [Plan](PLAN-11.md)
+
+**Descriptor y carga.** `plugin.yml` y `paper-plugin.yml` se leen como Bukkit: nombre, `main`, versión (también un número, `3.0`), `api-version`, `depend`, `softdepend`, `loadbefore`, comandos y permisos con sus valores por defecto e hijos. Las dependencias de Paper por fase (`dependencies.server`) cuentan como `depend` o `softdepend`. El lanzador pasa al host cada JAR de `plugins/` que el perfil no admite, con `--bukkit-code`, en el orden de sus dependencias. Una dependencia que falta se rechaza nombrando el JAR, y una `api-version` posterior a 26.3 se rechaza con el diagnóstico del perfil. El `bootstrapper` y el `loader` de Paper se rechazan.
+
+**Compilador.** `Fml::Bukkit` compila los JAR como un grupo, con las clases que alcanza la clase `main`. Los paquetes de la plataforma (`org/bukkit`, `io/papermc/paper`, `com/destroystokyo/paper`, `net/kyori`, `net/md_5/bungee`, `org/spigotmc`) y el `Logger` de `java.util.logging` son del servidor. La clase `main` extiende `JavaPlugin`, así que es un objeto del servidor que guarda sus campos (`get.`/`set.`) y cuyos métodos heredados (`getConfig`, `getCommand`, `getDataFolder`, `getLogger`...) sirve el host. Se exportan los `@EventHandler` con su prioridad e `ignoreCancelled`, y el `onCommand`, `onTabComplete` y `run` de las clases del plugin. Un `String[]` de argumentos cruza al módulo, y un `onTabComplete` devuelve su lista. `JavaPlugin.getPlugin(C.class)` pasa a buscar el plugin por el nombre de su clase. Para la JDK se añaden:
+- el reloj del servidor (`System.currentTimeMillis` y `nanoTime`);
+- `StringBuffer` como `StringBuilder`;
+- `Matcher.appendReplacement` y `appendTail`, y `Pattern.quote` (el texto del patrón es otro, sus coincidencias no);
+- `Long.parseLong`;
+- `UUID.randomUUID`, `fromString` y `toString`;
+- `Class.forName`, que no encuentra ninguna clase (así lo esperan las comprobaciones de Folia);
+- `new String(byte[])` y `getPackage().getName()`;
+- `nop`;
+- los ejecutores en segundo plano de bStats, que aceptan sus tareas y no las ejecutan: la telemetría no se envía.
+
+`System.getProperty` de una clave que no es de la JVM da `null` también para los mods, porque Pumpkin no recibe `-D`.
+
+**Runtime.** El host carga los plugins en un módulo propio. Cada módulo tiene ahora su `Runtime` (ids de clase, tabla del host), y un puntero por hilo lo elige mientras el módulo se ejecuta o el host le prepara argumentos, así que los plugins conviven con los mods de código en la misma instancia. Cada plugin es un plugin de Pumpkin:
+- al activarse se ejecutan el constructor, `onLoad` y `onEnable`, y se registran sus comandos;
+- `plugin unload` ejecuta `onDisable` y retira sus comandos y oyentes.
+
+Lo que sirve el host:
+- **Comandos.** Cada comando de `plugin.yml` y sus alias van al dispatcher de Pumpkin con sus argumentos como texto. Sin el permiso el jugador no ve el comando, como en Paper. El ejecutor y el completador son los que fijó el plugin, o el propio plugin. Si devuelve `false`, se envía el `usage` (vacío si `plugin.yml` no lo da, como en `PluginCommand`). Los argumentos se parten como `StringUtils.split`. También `performCommand` y `getPluginCommand`.
+- **Permisos.** `hasPermission` sigue los valores por defecto (`op`, `true`, `false`, `not op`) y los hijos de los permisos declarados o añadidos con `addPermission`. Uno sin declarar es solo de operadores, y la consola los tiene todos.
+- **Eventos.** `PlayerJoinEvent`, `PlayerQuitEvent`, `PlayerDeathEvent` y sus mensajes, `PlayerMoveEvent` y `AsyncPlayerChatEvent` con su cancelación, y `PlayerRespawnEvent` con su ubicación. Se ejecutan de `LOWEST` a `MONITOR` en orden de registro, sobre los eventos de plugin de Pumpkin.
+- **Configuración.** `getConfig` es el `config.yml` de la carpeta del plugin, con el del JAR como valores por defecto, en un árbol ordenado como el `LinkedHashMap` de Bukkit. Se escribe como SnakeYAML con las opciones de Bukkit: comillas, `{}` vacío, listas al nivel de su clave y los comentarios del fichero leído. Se sirven:
+  - `saveDefaultConfig`, `saveConfig`, `reloadConfig` y `saveResource`;
+  - `YamlConfiguration.loadConfiguration`, `save` y `load`;
+  - `options().copyDefaults` y `header`, y `addDefault`;
+  - las secciones, con la que `getConfigurationSection` crea vacía si solo la tienen los valores por defecto;
+  - los valores en caja (`Integer`, `Double`, `Float`, `Boolean`).
+- **Planificador.** `runTask`, `runTaskLater`, `runTaskTimer` y sus formas asíncronas, y el planificador global de Folia, se ejecutan al final del tick.
+- **Mundo y jugador.** `Location`, `teleport` y `teleportAsync` en el mismo nivel, `getSpawnLocation`, `getWorlds`, `getEnvironment`, `getOnlinePlayers`, `getUniqueId` y `hasPlayedBefore` (si existe el fichero de datos del jugador, como en Bukkit).
+- **Mensajes.** Texto legacy con `&` y `§`. Los componentes de Adventure: texto, colores con nombre y RGB, decoraciones, `append`, eventos de clic, y las etiquetas de color y formato de MiniMessage.
+
+**Prueba.** `benchmarks/bukkit_plugins.py` compara Paper 26.3 build 205 con Pumpkin, con un cliente Fabric 26.3 y la sonda `fet-client-probe`. La sonda envía comandos y mensajes de chat y escribe cada mensaje con el estilo que muestra el cliente, venga de un componente o de un código `§`. También se comparan la posición tras los teletransportes y los ficheros que escriben los plugins.
+
+| Plugins (API) | Qué cubre | Valores iguales a Paper |
+| --- | --- | --- |
+| BetterWarps 3.1 (Bukkit) | Comandos con permiso y mensaje de permiso, `config.yml` y `warps.yml`, teletransporte y persistencia tras reiniciar | 12/12 |
+| simplespawn 1.3 y JoinMessage 1.0 (Bukkit, Spigot) | Teletransporte al entrar, `/spawn`, configuración guardada con sus valores por defecto y comentarios, mensajes de primera entrada y de entrada | 10/10 |
+| SimpleWarps 1.1 (Bukkit) | Subcomandos, acciones solo para operadores según su configuración, secciones creadas y leídas, `performCommand` | 16/16 |
+| TPSpawn 1.3.0 (Paper) | Adventure, planificadores de Paper y Folia, punto de aparición del mundo, enfriamiento y su permiso de omisión | 13/13 |
+| Missing Colors 3.1.1 con PuddingAPI (Paper, Spigot) | Dependencia entre plugins con llamadas a las clases del otro, colores y formatos en el chat para operadores, comando de PuddingAPI | 5/5 |
+
+Con First Join Message, Collective y Fabric API en `mods/` de la misma instancia, BetterWarps y Missing Colors dan otra vez 12/12 y 5/5, y el cliente recibe el mensaje de primera entrada del mod: los dos módulos conviven. El de los mods se carga primero, porque el código del host que prepara palabras de un mod fuera de sus llamadas usa el `Runtime` del primer módulo. El host de Bukkit crea las suyas siempre dentro de una llamada o arena de su módulo.
+
 ## Varios plugins Bukkit en una instancia Fabric
 
 `check-content-aot` muestra cada JAR de anuncios que puede traducir y rechaza dos descriptores con el mismo nombre, incluso si difieren solo en mayúsculas. `run-content-aot` prepara un módulo por plugin. Los callbacks de un mismo evento se ejecutan de `NORMAL` a `HIGHEST`, en orden de activación dentro de cada prioridad. El último cambio determina el mensaje. Descargar un plugin retira sus callbacks sin retirar los de los demás.

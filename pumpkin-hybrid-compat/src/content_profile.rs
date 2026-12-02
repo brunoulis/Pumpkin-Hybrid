@@ -1190,6 +1190,19 @@ fn code_plugins(instance: &Path) -> Result<Vec<PathBuf>> {
             found.push(jar);
         }
     }
+    // A hard dependency that no plugin of the folder provides, by the JAR that asks for it.
+    for (descriptor, jar) in descriptors.iter().zip(&found) {
+        for name in &descriptor.depend {
+            if !descriptors.iter().any(|other| other.name.eq_ignore_ascii_case(name)) {
+                return Err(format!(
+                    "{}: el plugin {} depende de {name}, que no está en plugins/",
+                    jar.display(),
+                    descriptor.name
+                )
+                .into());
+            }
+        }
+    }
     crate::aot::bukkit_load_order(&descriptors)?;
     Ok(found)
 }
@@ -3019,6 +3032,27 @@ mod tests {
             describe_mod(&jar).unwrap(),
             r#"mod Fabric "example" (versión "1.2.3")"#
         );
+    }
+
+    #[test]
+    fn code_plugins_are_ordered_and_a_missing_dependency_names_its_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let plugins = scratch.path().join("plugins");
+        fs::create_dir(&plugins).unwrap();
+        let write = |file: &str, descriptor: &str| {
+            let mut jar = zip::ZipWriter::new(File::create(plugins.join(file)).unwrap());
+            jar.start_file("plugin.yml", zip::write::SimpleFileOptions::default()).unwrap();
+            jar.write_all(descriptor.as_bytes()).unwrap();
+            jar.finish().unwrap();
+        };
+        write("addon.jar", "name: Addon\nmain: a.Addon\nversion: '1'\napi-version: '1.20'\ndepend: [Base]\n");
+        let error = code_plugins(scratch.path()).unwrap_err().to_string();
+        assert!(error.contains("addon.jar") && error.contains("Base"), "{error}");
+        write("base.jar", "name: Base\nmain: b.Base\nversion: '1'\n");
+        assert_eq!(code_plugins(scratch.path()).unwrap().len(), 2);
+        write("future.jar", "name: Future\nmain: c.Future\nversion: '1'\napi-version: '27.1'\n");
+        // A later `api-version` is not a plugin this server runs: it is left for the profile.
+        assert_eq!(code_plugins(scratch.path()).unwrap().len(), 2);
     }
 
     #[test]

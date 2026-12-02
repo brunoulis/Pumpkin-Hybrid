@@ -4,7 +4,9 @@ Pumpkin, which runs the plugins compiled whole.
 bukkit_plugins.py paper|pumpkin|compare <trial> <.local> <scenario>; env PLUGINS (a folder of
 plugin JARs), PAPER (Paper's server folder, with `libraries`, `versions` and `cache`), PAPER_JAR
 (Paper's launcher JAR),
-HOST_BIN, COMPAT_BIN. The trial holds client.sh and fet-probe.jar
+HOST_BIN, COMPAT_BIN; EXTRA_MODS (a folder of Fabric mods Pumpkin runs beside the plugins) and
+TAG (a suffix of the run's folder, `pumpkin<TAG>-<scenario>`, which `compare` reads). The trial
+holds client.sh and fet-probe.jar
 (tests/fixtures/fet-client-probe). A scenario is a list of boots; each boot runs its steps with
 the player connected:
 - ("as", line): the player sends the command; the result is the chat lines it got. ("as~", line)
@@ -149,15 +151,19 @@ mode, root, runtime = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
 scenario = sys.argv[4]
 if mode == "compare":
     n = json.loads((root / f"paper-{scenario}" / "result.json").read_text())
-    p = json.loads((root / f"pumpkin-{scenario}" / "result.json").read_text())
+    p = json.loads((root / f"pumpkin{os.environ.get('TAG', '')}-{scenario}" / "result.json").read_text())
     print(f"{sum(n[k] == p.get(k) for k in n)}/{len(n)} iguales")
     for key in n:
         if n[key] != p.get(key):
             print("DIFF", key, "|", n[key], "|", p.get(key))
     sys.exit()
 
-folder = root / f"{mode}-{scenario}"
+folder = root / f"{mode}{os.environ.get('TAG', '') if mode == 'pumpkin' else ''}-{scenario}"
 (folder / "plugins").mkdir(parents=True)
+if mode == "pumpkin" and os.environ.get("EXTRA_MODS"):
+    (folder / "mods").mkdir()
+    for jar in sorted(Path(os.environ["EXTRA_MODS"]).glob("*.jar")):
+        shutil.copy2(jar, folder / "mods")
 for jar in sorted(Path(os.environ["PLUGINS"]).glob("*.jar")):
     shutil.copy2(jar, folder / "plugins")
 port = free_port()

@@ -24,6 +24,26 @@ La fila se cierra cuando se cumplen los cuatro criterios.
 | 11.3 | Runtime de la API: ciclo de vida, comandos, permisos, eventos, configuración YAML y planificador. | 11.2 |
 | 11.4 | Plugins publicados con referencia Paper 26.3 y cliente, uno con dependencia, y convivencia con mods. | 11.3 |
 
+## Estado de la fila 11 (02-12-2026)
+
+| Fase | Estado |
+| --- | --- |
+| 11.1 | Hecha: `Fml::Bukkit` en el compilador ([plugins compilados enteros](AOT.md#plugins-bukkit-compilados-enteros)). |
+| 11.2 | Hecha: descriptor, orden y rechazos en el lanzador (`--bukkit-code`), y un módulo propio de plugins en el host, con un `Runtime` por módulo. |
+| 11.3 | Hecha: ciclo de vida, comandos, permisos, eventos, configuración YAML, planificadores de Bukkit, Paper y Folia, y Adventure. |
+| 11.4 | Hecha: seis plugins publicados frente a Paper 26.3 build 205 con un cliente. |
+
+### Criterios de la fila 11
+
+| Criterio | Estado |
+| --- | --- |
+| 1. Descriptor y carga | Cumplido. `plugin.yml` y `paper-plugin.yml`, orden por `depend`, `softdepend` y `loadbefore`, dependencia que falta y `api-version` posterior rechazadas nombrando el JAR (prueba `code_plugins_are_ordered_and_a_missing_dependency_names_its_jar`). |
+| 2. API de Bukkit sobre Pumpkin | Cumplido. Las pruebas comparan el ciclo de vida, los comandos con permiso, uso y mensaje de permiso, los permisos con sus valores por defecto, los eventos de entrada, chat y su cancelación, la configuración YAML con su persistencia y el planificador. El completado (`onTabComplete`), los alias, los hijos de permisos, la prioridad entre plugins e `ignoreCancelled` están implementados, pero ningún plugin de la prueba los ejercita. |
+| 3. Plugins | Cumplido. BetterWarps, simplespawn, JoinMessage, SimpleWarps (Bukkit y Spigot), TPSpawn (Paper, con Adventure) y Missing Colors, que depende de PuddingAPI. Todos dan los mismos valores que Paper. También funcionan junto a mods Fabric de código en la misma instancia. |
+| 4. Tabla | Cumplido: [matriz de compatibilidad](COMPATIBILITY.md). |
+
+Fuera de la fila: los letreros y el yunque de Missing Colors, SetHome (títulos de Adventure, `Duration`), DeathBan (listas de baneos, `Date`), SimpleBack y DisableJoinMessage. Tampoco se ejecuta la red de los plugins (comprobación de actualizaciones, bStats) ni el trabajo en hilos propios.
+
 ## Corpus inicial
 
 Descargados de Modrinth y comprobados con su sha512, en `.local/claude-row11/plugins` (fuera del repositorio):
@@ -35,6 +55,7 @@ Descargados de Modrinth y comprobados con su sha512, en `.local/claude-row11/plu
 | SimpleWarps 1.1 | Bukkit | Comandos y persistencia. |
 | DeathBan 1.3.1 | Bukkit 1.13 | Muerte, permiso de inmunidad, planificador, configuración. |
 | JoinMessage 1.0 | Paper 1.20 | Entrada y salida con `messages.yml`, `softdepend` de PlaceholderAPI. |
+| Missing Colors 3.1.1 y PuddingAPI | Paper, Spigot | `depend` de PuddingAPI, colores en el chat. |
 | SetHome 6.3 | Paper 26.2 | Adventure, completado, traducciones y persistencia. |
 | SimpleBack 1.0.2 | Paper 1.20 | Varios eventos, permisos con hijos, retraso y enfriamiento. |
 | TPSpawn 1.3.0 | Paper | Comando con enfriamiento. |
