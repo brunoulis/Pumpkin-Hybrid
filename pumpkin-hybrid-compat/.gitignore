@@ -2,3 +2,4 @@
 /.instance/
 /.client/
 /target/
+__pycache__/
