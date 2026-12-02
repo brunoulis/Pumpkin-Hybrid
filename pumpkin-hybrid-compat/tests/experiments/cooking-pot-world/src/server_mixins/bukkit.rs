@@ -662,6 +662,12 @@ fn word_yaml(word: i64) -> Option<BukkitYaml> {
     if let Some(value) = read_integer(word) {
         return Some(BukkitYaml::Int(value.into()));
     }
+    // The module's two `Boolean`s.
+    for value in [false, true] {
+        if boolean(value) == Some(word) {
+            return Some(BukkitYaml::Bool(value));
+        }
+    }
     if let Some(value) = read_double(word) {
         return Some(BukkitYaml::Float(value));
     }
@@ -1018,6 +1024,12 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                 }
                 "isOnline" => Some(i64::from(player.is_some_and(|player| SERVER.get().is_some_and(|server| server.get_player_by_uuid(player.gameprofile.id).is_some())))),
                 "getName" => Some(string(&player.map_or_else(|| "CONSOLE".to_owned(), |player| player.gameprofile.name.clone()))),
+                // Run as the player typed it, once the plugin's call is over.
+                "performCommand" => {
+                    let (player, server) = (player?, SERVER.get()?);
+                    server.run_command(player.get_command_source(server), read_string(arg(0))?);
+                    Some(1)
+                }
                 "getLocation" => Some(add(location(player.as_ref()?))),
                 "getWorld" => Some(add(Object::World(player?.world()))),
                 "teleport" if descriptor.starts_with("(Lorg/bukkit/Location;") => {
@@ -1210,10 +1222,19 @@ fn config_call(doc: &Arc<ConfigDoc>, base: &str, name: &str, descriptor: &str, a
         "isInt" => i64::from(matches!(value(&path()?), Some(BukkitYaml::Int(_)))),
         "isList" => i64::from(matches!(value(&path()?), Some(BukkitYaml::List(_)))),
         "isBoolean" => i64::from(matches!(value(&path()?), Some(BukkitYaml::Bool(_)))),
+        // A section only the defaults have becomes an empty one of the configuration's own, as
+        // `MemorySection.getConfigurationSection` makes it.
         "getConfigurationSection" => {
             let path = path()?;
-            match value(&path) {
-                Some(BukkitYaml::Section(_)) => add(Object::BukkitConfig(doc.clone(), Arc::from(path))),
+            match (lookup(doc, &path, false), lookup(doc, &path, true)) {
+                (Some(BukkitYaml::Section(_)), _) => add(Object::BukkitConfig(doc.clone(), Arc::from(path))),
+                (None, Some(BukkitYaml::Section(_))) => {
+                    doc.tree
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .set(&path, Some(BukkitYaml::Section(Vec::new())));
+                    add(Object::BukkitConfig(doc.clone(), Arc::from(path)))
+                }
                 _ => 0,
             }
         }

@@ -22,6 +22,37 @@ from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
 SCENARIOS = {
+    # SimpleWarps 1.1: subcommands, operator-only actions from its config, sections created
+    # and read back, `performCommand`.
+    "simplewarps": [
+        [
+            ("as", "warp create home"),
+            ("as", "simplewarps"),
+            ("console", f"op {PLAYER}"),
+            ("console", f"gamemode spectator {PLAYER}"),
+            ("console", f"tp {PLAYER} 20.5 120 20.5 90 0"),
+            ("sleep", 2),
+            ("as", "warp create home"),
+            ("console", f"tp {PLAYER} 40.5 130 40.5 0 0"),
+            ("sleep", 2),
+            ("as", "warp create spot"),
+            ("as", "warp list"),
+            ("as", "warp home"),
+            ("pos",),
+            ("as", "warp delete spot"),
+            ("as", "warp list"),
+            ("as", "warp nowhere"),
+            ("as", "warp"),
+            ("as", "simplewarps"),
+            ("as", "simplewarps reload"),
+        ],
+        [
+            ("console", f"tp {PLAYER} 10.5 140 10.5 0 0"),
+            ("sleep", 2),
+            ("as", "warp home"),
+            ("pos",),
+        ],
+    ],
     # simplespawn 1.3 and JoinMessage 1.0: teleport on join, /spawn, a config saved with its
     # defaults, first-join and join messages.
     "spawn": [
