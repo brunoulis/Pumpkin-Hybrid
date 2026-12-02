@@ -761,6 +761,11 @@ enum Object {
     /// the server.
     BukkitCollection(Rc<Vec<bukkit::Item>>),
     BukkitIterator(Rc<RefCell<(Rc<Vec<bukkit::Item>>, usize)>>),
+    BukkitEvent(Rc<bukkit::Posted>),
+    BukkitScheduler,
+    BukkitTask(u64),
+    /// A configuration's `options()`.
+    BukkitOptions(Arc<bukkit::ConfigDoc>),
     /// An entity other than a player, as an event names it.
     Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
     /// A `Charset` by its name; the server reads and writes UTF-8 whichever a mod names.
@@ -963,6 +968,9 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitLogger(_)
             | Object::BukkitLocation(..)
             | Object::BukkitConsole
+            | Object::BukkitScheduler
+            | Object::BukkitTask(_)
+            | Object::BukkitOptions(_)
     )
 }
 

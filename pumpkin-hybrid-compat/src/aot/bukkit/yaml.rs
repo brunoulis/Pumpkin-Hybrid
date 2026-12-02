@@ -4,7 +4,104 @@
 //! indent).
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use std::fmt;
+use std::{collections::HashMap, fmt};
+
+/// The comments of a document, as Bukkit keeps them by path since 1.18: the lines before each
+/// key (`None` for a blank line) and the comment after its value on the same line. Their text
+/// is what follows `#`, less one space.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comments {
+    pub block: HashMap<String, Vec<Option<String>>>,
+    pub inline: HashMap<String, String>,
+}
+
+impl Comments {
+    /// The comments of a block-style document: each key line takes the comment and blank
+    /// lines before it.
+    // shortcut: keys of flow mappings and of list items take none; read them when a plugin's
+    // file comments those.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut comments = Self::default();
+        let mut pending: Vec<Option<String>> = Vec::new();
+        let mut stack: Vec<(usize, String)> = Vec::new();
+        let mut seen_key = false;
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                // Blank lines before the first key belong to the header, not to a key.
+                if seen_key || !pending.is_empty() {
+                    pending.push(None);
+                }
+                continue;
+            }
+            if let Some(comment) = trimmed.strip_prefix('#') {
+                pending.push(Some(comment.strip_prefix(' ').unwrap_or(comment).to_owned()));
+                continue;
+            }
+            let indent = line.len() - trimmed.len();
+            if trimmed.starts_with('-') {
+                pending.clear();
+                continue;
+            }
+            let Some((key, rest)) = split_key(trimmed) else {
+                pending.clear();
+                continue;
+            };
+            while stack.last().is_some_and(|(at, _)| *at >= indent) {
+                stack.pop();
+            }
+            let path = stack
+                .iter()
+                .map(|(_, key)| key.as_str())
+                .chain(std::iter::once(key.as_str()))
+                .collect::<Vec<_>>()
+                .join(".");
+            if !pending.is_empty() {
+                comments.block.insert(path.clone(), std::mem::take(&mut pending));
+            }
+            if let Some(inline) = inline_comment(rest) {
+                comments.inline.insert(path.clone(), inline);
+            }
+            stack.push((indent, key));
+            seen_key = true;
+        }
+        comments
+    }
+}
+
+/// A key line's key, unquoted, and what follows its colon.
+fn split_key(line: &str) -> Option<(String, &str)> {
+    let (key, rest) = if let Some(quoted) = line.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        (quoted[..end].to_owned(), quoted[end + 1..].strip_prefix(':')?)
+    } else if let Some(quoted) = line.strip_prefix('\'') {
+        let end = quoted.find('\'')?;
+        (quoted[..end].to_owned(), quoted[end + 1..].strip_prefix(':')?)
+    } else {
+        let at = line.find(": ").or_else(|| line.ends_with(':').then(|| line.len() - 1))?;
+        (line[..at].trim_end().to_owned(), &line[at + 1..])
+    };
+    Some((key, rest))
+}
+
+/// The comment after a value on its line: ` #` outside quotes.
+fn inline_comment(rest: &str) -> Option<String> {
+    let mut quote = None;
+    let bytes = rest.as_bytes();
+    for (at, &byte) in bytes.iter().enumerate() {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if byte == open => quote = None,
+            (None, b'#') if at == 0 || bytes[at - 1] == b' ' => {
+                let comment = &rest[at + 1..];
+                return Some(comment.strip_prefix(' ').unwrap_or(comment).to_owned());
+            }
+            _ => {}
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Yaml {
@@ -187,12 +284,36 @@ impl Yaml {
         found
     }
 
+    /// The section with `copyDefaults`: the defaults' values first, in their order, then its
+    /// own over them, as `MemorySection.getValues`.
+    #[must_use]
+    pub fn merged(defaults: &Self, own: &Self) -> Self {
+        match (defaults, own) {
+            (Self::Section(base), Self::Section(entries)) => {
+                let mut out = base.clone();
+                for (key, value) in entries {
+                    match out.iter_mut().find(|(known, _)| known == key) {
+                        Some(entry) => entry.1 = Self::merged(&entry.1, value),
+                        None => out.push((key.clone(), value.clone())),
+                    }
+                }
+                Self::Section(out)
+            }
+            (_, own) => own.clone(),
+        }
+    }
+
     /// The document as `saveToString` writes it.
     pub fn dump(&self) -> String {
+        self.dump_with(&Comments::default())
+    }
+
+    /// The document with its comments, as Bukkit writes them back.
+    pub fn dump_with(&self, comments: &Comments) -> String {
         let mut out = String::new();
         match self {
             Self::Section(entries) if entries.is_empty() => out.push_str("{}\n"),
-            Self::Section(entries) => write_section(&mut out, entries, 0),
+            Self::Section(entries) => write_section(&mut out, entries, 0, "", comments),
             other => {
                 out.push_str(&scalar(other));
                 out.push('\n');
@@ -202,20 +323,38 @@ impl Yaml {
     }
 }
 
-fn write_section(out: &mut String, entries: &[(String, Yaml)], indent: usize) {
+fn write_section(out: &mut String, entries: &[(String, Yaml)], indent: usize, base: &str, comments: &Comments) {
     for (key, value) in entries {
+        let path = if base.is_empty() { key.clone() } else { format!("{base}.{key}") };
+        for line in comments.block.get(&path).into_iter().flatten() {
+            match line {
+                Some(text) => {
+                    out.push_str(&" ".repeat(indent));
+                    out.push_str("# ");
+                    out.push_str(text);
+                    out.push('\n');
+                }
+                None => out.push('\n'),
+            }
+        }
         out.push_str(&" ".repeat(indent));
         out.push_str(&quoted(key));
         out.push(':');
-        write_value(out, value, indent);
+        let at = out.len();
+        write_value(out, value, indent, &path, comments);
+        if let Some(inline) = comments.inline.get(&path) {
+            // After the scalar, or after the key of a section or list.
+            let end = out[at..].find('\n').map_or(out.len(), |offset| at + offset);
+            out.insert_str(end, &format!(" # {inline}"));
+        }
     }
 }
 
-fn write_value(out: &mut String, value: &Yaml, indent: usize) {
+fn write_value(out: &mut String, value: &Yaml, indent: usize, path: &str, comments: &Comments) {
     match value {
         Yaml::Section(entries) if !entries.is_empty() => {
             out.push('\n');
-            write_section(out, entries, indent + 2);
+            write_section(out, entries, indent + 2, path, comments);
         }
         Yaml::List(items) if !items.is_empty() => {
             out.push('\n');
@@ -226,7 +365,7 @@ fn write_value(out: &mut String, value: &Yaml, indent: usize) {
                     Yaml::Section(entries) if !entries.is_empty() => {
                         // The first entry follows the dash; the rest line up with it.
                         let mut nested = String::new();
-                        write_section(&mut nested, entries, indent + 2);
+                        write_section(&mut nested, entries, indent + 2, "", &Comments::default());
                         out.push(' ');
                         out.push_str(nested.trim_start());
                     }
@@ -346,5 +485,11 @@ mod tests {
         assert_eq!(quoted("a: b"), "'a: b'");
         assert_eq!(java_double(1e7), "1.0E7");
         assert_eq!(java_double(-12.25), "-12.25");
+        let text = "# Set\nspawn:\n  world: \"world\"\n  y: 150 # high\n\n# Next\n#tight\njointp: true\n";
+        let comments = Comments::parse(text);
+        assert_eq!(
+            Yaml::parse(text).unwrap().dump_with(&comments),
+            "# Set\nspawn:\n  world: world\n  y: 150 # high\n\n# Next\n# tight\njointp: true\n"
+        );
     }
 }

@@ -9,7 +9,9 @@ HOST_BIN, COMPAT_BIN. The trial holds client.sh and fet-probe.jar
 the player connected:
 - ("as", line): the player sends the command; the result is the chat lines it got.
 - ("console", line): the console runs it.
-- ("pos",): the player's block position, read with `data get`.
+- ("pos",): the player's position and rotation, read with `data get`; ("posxz",) only x and z
+  as blocks, for a player who may still fall.
+- ("joined",): the chat lines the player got from joining until the first step.
 - ("sleep", seconds).
 After the last boot the result also has the text of the files the plugins wrote.
 """
@@ -20,6 +22,27 @@ from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
 SCENARIOS = {
+    # simplespawn 1.3 and JoinMessage 1.0: teleport on join, /spawn, a config saved with its
+    # defaults, first-join and join messages.
+    "spawn": [
+        [
+            ("joined",),
+            ("posxz",),
+            ("as", "simplespawn reload"),
+            ("console", f"op {PLAYER}"),
+            ("console", f"gamemode spectator {PLAYER}"),
+            ("console", f"tp {PLAYER} 30.5 120 30.5 0 0"),
+            ("sleep", 2),
+            ("as", "spawn"),
+            ("pos",),
+            ("as", "simplespawn reload"),
+            ("as", "simplespawn"),
+        ],
+        [
+            ("joined",),
+            ("pos",),
+        ],
+    ],
     # BetterWarps 3.1: commands with permissions and messages, warps.yml, teleports.
     "betterwarps": [
         [
@@ -72,11 +95,12 @@ if mode == "paper":
     command = [str(runtime / "java25/bin/java"), "-Xmx2G", "-Dterminal.ansi=false", "-jar",
                os.environ["PAPER_JAR"], "--nogui"]
 else:
-    (folder / "pumpkin.toml").write_text('seed = "20261119"\n')
+    # Creative, as Paper's `gamemode`: a player teleported up does not die falling.
+    (folder / "pumpkin.toml").write_text('seed = "20261119"\ndefault_gamemode = "Creative"\n')
     command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
 (folder / "server.properties").write_text(
     f"server-port={port}\nonline-mode=false\ndifficulty=peaceful\nspawn-protection=0\n"
-    "level-seed=20261119\nmax-tick-time=-1\npause-when-empty-seconds=-1\nwhite-list=false\n"
+    "level-seed=20261119\nmax-tick-time=-1\npause-when-empty-seconds=-1\nwhite-list=false\ngamemode=creative\n"
     "enforce-whitelist=false\n")
 
 result = {}
@@ -91,6 +115,7 @@ for boot, steps in enumerate(SCENARIOS[scenario]):
         with launch_client(root / "client.sh", port, PLAYER, client_dir, False) as (client, output):
             wait_for(client, output, lambda t: "FET_READY" in t, 300)
             time.sleep(6)
+            joined = re.findall(r"FET_CHAT (.*)", output.read_bytes().decode(errors="replace"))
             for at, step in enumerate(steps):
                 key = f"{boot}.{at:02} {' '.join(map(str, step))}"
                 if step[0] == "as":
@@ -102,6 +127,13 @@ for boot, steps in enumerate(SCENARIOS[scenario]):
                     result[key] = re.findall(r"FET_CHAT (.*)", text)
                 elif step[0] == "console":
                     send(server, step[1])
+                elif step[0] == "joined":
+                    result[key] = joined
+                elif step[0] == "posxz":
+                    found = response(server, log, f"data get entity {PLAYER} Pos",
+                                     r"entity data: \[([^\]]*)\]", 30)
+                    values = ANSI.sub("", found.group(1)).split(",")
+                    result[key] = [math.floor(float(values[i].strip().rstrip("d"))) for i in (0, 2)]
                 elif step[0] == "sleep":
                     time.sleep(step[1])
                 elif step[0] == "pos":

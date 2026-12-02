@@ -27,7 +27,7 @@ mod solid_fuel;
 mod world_spawn;
 
 pub use bukkit::{
-    BukkitYaml, java_double, CommandSpec, PermissionDefault, PermissionSpec, PluginDescriptor, bukkit_load_order, plugin_resource,
+    BukkitYaml, YamlComments, java_double, CommandSpec, PermissionDefault, PermissionSpec, PluginDescriptor, bukkit_load_order, plugin_resource,
     BukkitAnnouncement, BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit,
     inspect_bukkit, prepare_bukkit,
 };

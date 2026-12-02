@@ -7646,10 +7646,30 @@ fn compile_woven(
             .map(|module| module.class)
             .collect();
         mixins::neoforge_runners(&mut parsed, &mods)?;
-        mixins::subscribers(&parsed)
+        let mut keys: BTreeSet<Key> = mixins::subscribers(&parsed)
             .into_iter()
             .map(|subscriber| (subscriber.class, subscriber.name, subscriber.descriptor))
-            .collect()
+            .collect();
+        // What Bukkit calls on a plugin's objects: a command's executor and completer, and a
+        // task's `run`.
+        if fml == Some(mixins::Fml::Bukkit) {
+            const CALLED: [(&str, &str); 3] = [
+                ("onCommand", "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Z"),
+                ("onTabComplete", "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Ljava/util/List;"),
+                ("run", "()V"),
+            ];
+            for class in &parsed {
+                for method in &class.methods {
+                    let descriptor = method.descriptor.to_string();
+                    if !method.access_flags.contains(MethodAccessFlags::STATIC)
+                        && CALLED.iter().any(|(name, wanted)| method.name == *name && descriptor == *wanted)
+                    {
+                        keys.insert((class.this_class.to_string(), method.name.to_string(), descriptor));
+                    }
+                }
+            }
+        }
+        keys
     } else {
         BTreeSet::new()
     };

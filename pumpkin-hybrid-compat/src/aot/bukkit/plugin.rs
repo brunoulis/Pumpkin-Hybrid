@@ -164,10 +164,8 @@ impl PluginDescriptor {
                 .map(|(command, settings)| CommandSpec {
                     name: command.clone(),
                     description: settings.get("description").and_then(text).unwrap_or_default(),
-                    usage: settings
-                        .get("usage")
-                        .and_then(text)
-                        .unwrap_or_else(|| format!("/{command}")),
+                    // `PluginCommand` starts with no usage, unlike `Command`.
+                    usage: settings.get("usage").and_then(text).unwrap_or_default(),
                     permission: settings.get("permission").and_then(text),
                     permission_message: settings.get("permission-message").and_then(text),
                     aliases: names(settings.get("aliases")),
@@ -294,7 +292,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(warps.version, "3.0");
-        assert_eq!(warps.commands[0].usage, "/warp");
+        assert_eq!(warps.commands[0].usage, "");
         assert_eq!(warps.commands[0].aliases, ["w"]);
         assert_eq!(warps.permissions[0].default, PermissionDefault::Op);
         assert_eq!(warps.permissions[0].children, [("bw.see".to_owned(), true)]);
