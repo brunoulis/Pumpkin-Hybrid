@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -104,6 +104,10 @@ pub struct BuiltinDatapack {
+@@ -113,6 +113,10 @@ pub struct BuiltinDatapack {
          String,
          Arc<pumpkin_world::generation::structure::structures::jigsaw::TemplatePool>,
      >,
@@ -12,7 +12,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
  }
 
  // Each body keeps its own command text and progress. Only expanded lines need new strings.
-@@ -991,6 +995,36 @@ impl DatapackManager {
+@@ -1198,6 +1202,36 @@ impl DatapackManager {
          Some(tag_entry.values.clone())
      }
 
@@ -273,6 +273,59 @@ diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pum
      pub fn generate_trades(&self, profession: VillagerProfession, level: i32) {
          self.offers
              .lock()
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -15,7 +15,7 @@ pub use pumpkin_util::loot_table::{
+ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+
+ mod generation;
+-pub(crate) use generation::{enchant_with_levels_on, enchantment_tag};
++pub(crate) use generation::{apply_trade_functions, enchant_with_levels_on, enchantment_tag};
+ mod item_modifier;
+ mod predicates;
+ pub use item_modifier::{ItemModifier, valid_component_edit};
+@@ -44,6 +44,8 @@ pub struct LootContextParameters<'a> {
+     pub enchantment_level: Option<i32>,
+     /// Whether a location-based enchantment effect was active before this block change.
+     pub enchantment_active: Option<bool>,
++    /// Vanilla `LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED`, set for villager trades.
++    pub additional_trade_cost_allowed: bool,
+ }
+
+ /// Vanilla `EnvironmentAttributeCheck`: the attribute at the origin, or for the dimension
+@@ -83,6 +85,31 @@ fn environment_attribute_matches(
+     actual == expected
+ }
+
++/// Vanilla `ItemStackTemplate` and `TradeCost` JSON: an item id with its components.
++// shortcut: components the loot editor does not know are left out; reject them at load once a
++// mod needs exact unknown components.
++pub(crate) fn item_stack_from_template(
++    value: &serde_json::Value,
++    count: i32,
++) -> Option<pumpkin_data::item_stack::ItemStack> {
++    let id = value.get("id")?.as_str()?;
++    let item = pumpkin_data::item::Item::from_registry_key(id)?;
++    let mut stack = pumpkin_data::item_stack::ItemStack::new(count.clamp(1, 99) as u8, item);
++    if let Some(components) = value.get("components") {
++        for (key, value) in components.as_object()? {
++            item_modifier::apply_component_edit(
++                item,
++                &mut stack.patch,
++                &pumpkin_util::loot_table::LootComponentEdit::Set(
++                    key.clone().into(),
++                    Some(value.clone()),
++                ),
++            );
++        }
++    }
++    Some(stack)
++}
++
+ fn enchantment_level_chance(
+     base: f32,
+     per_level_above_first: f32,
 diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
 --- a/crates/pumpkin-core/src/world/loot/generation.rs
 +++ b/crates/pumpkin-core/src/world/loot/generation.rs
@@ -415,7 +468,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
 --- a/crates/pumpkin-core/src/world/loot/predicates.rs
 +++ b/crates/pumpkin-core/src/world/loot/predicates.rs
-@@ -230,6 +230,35 @@ fn entity_matches(
+@@ -226,6 +226,35 @@ fn entity_matches(
                      .and_then(|m| m.get_mob_entity().get_target());
                  target.is_some_and(|t| entity_matches(t.as_ref(), expected, params))
              }
@@ -451,7 +504,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-c
              "team" => expected.as_str().is_some_and(|name| {
                  entity
                      .get_team_name()
-@@ -1002,6 +1031,16 @@ pub(super) fn matches_location(
+@@ -991,6 +1020,16 @@ pub(super) fn matches_location(
                  });
                  expected.as_bool().is_some_and(|exp| is_smokey == exp)
              }
@@ -512,59 +565,6 @@ diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/s
  #[tokio::test]
  async fn environment_attribute_checks_read_the_dimension() {
      let folder = tempfile::tempdir().unwrap();
-diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
---- a/crates/pumpkin-core/src/world/loot.rs
-+++ b/crates/pumpkin-core/src/world/loot.rs
-@@ -15,7 +15,7 @@ pub use pumpkin_util::loot_table::{
- use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
-
- mod generation;
--pub(crate) use generation::{enchant_with_levels_on, enchantment_tag};
-+pub(crate) use generation::{apply_trade_functions, enchant_with_levels_on, enchantment_tag};
- mod item_modifier;
- mod predicates;
- pub use item_modifier::{ItemModifier, valid_component_edit};
-@@ -44,6 +44,8 @@ pub struct LootContextParameters<'a> {
-     pub enchantment_level: Option<i32>,
-     /// Whether a location-based enchantment effect was active before this block change.
-     pub enchantment_active: Option<bool>,
-+    /// Vanilla `LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED`, set for villager trades.
-+    pub additional_trade_cost_allowed: bool,
- }
-
- /// Vanilla `EnvironmentAttributeCheck`: the attribute at the origin, or for the dimension
-@@ -83,6 +85,31 @@ fn environment_attribute_matches(
-     actual == expected
- }
-
-+/// Vanilla `ItemStackTemplate` and `TradeCost` JSON: an item id with its components.
-+// shortcut: components the loot editor does not know are left out; reject them at load once a
-+// mod needs exact unknown components.
-+pub(crate) fn item_stack_from_template(
-+    value: &serde_json::Value,
-+    count: i32,
-+) -> Option<pumpkin_data::item_stack::ItemStack> {
-+    let id = value.get("id")?.as_str()?;
-+    let item = pumpkin_data::item::Item::from_registry_key(id)?;
-+    let mut stack = pumpkin_data::item_stack::ItemStack::new(count.clamp(1, 99) as u8, item);
-+    if let Some(components) = value.get("components") {
-+        for (key, value) in components.as_object()? {
-+            item_modifier::apply_component_edit(
-+                item,
-+                &mut stack.patch,
-+                &pumpkin_util::loot_table::LootComponentEdit::Set(
-+                    key.clone().into(),
-+                    Some(value.clone()),
-+                ),
-+            );
-+        }
-+    }
-+    Some(stack)
-+}
-+
- fn enchantment_level_chance(
-     base: f32,
-     per_level_above_first: f32,
 diff --git a/crates/pumpkin-data/src/generated/villager.rs b/crates/pumpkin-data/src/generated/villager.rs
 --- a/crates/pumpkin-data/src/generated/villager.rs
 +++ b/crates/pumpkin-data/src/generated/villager.rs
@@ -1045,23 +1045,31 @@ diff --git a/crates/pumpkin-data/src/generated/villager.rs b/crates/pumpkin-data
                      amount: 2i32,
                      allow_duplicates: false,
                      random_sequence: Some("minecraft:trade_set/weaponsmith/level_5"),
-diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
---- a/crates/pumpkin-protocol/src/codec/data_component.rs
-+++ b/crates/pumpkin-protocol/src/codec/data_component.rs
-@@ -393,9 +393,12 @@ impl DataComponentCodec<Self> for ItemModelImpl {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -188,6 +188,21 @@ pub enum LootFunctionKind {
+         levels: LootNumberProvider,
+         options: Option<LootEnchantmentOptions>,
+     },
++    /// Vanilla `enchant_randomly` with `include_additional_cost_component`, which also prices a
++    /// villager trade.
++    EnchantRandomlyWithCost {
++        options: Option<LootEnchantmentOptions>,
++        only_compatible: bool,
++    },
++    /// Vanilla `filtered` whose branches are `discard`: an item predicate and whether a stack
++    /// that passes or fails it is discarded.
++    Filtered {
++        item_filter: serde_json::Value,
++        discard_on_pass: bool,
++        discard_on_fail: bool,
++    },
++    /// Vanilla `discard`: the stack becomes empty.
++    Discard,
  }
 
- impl DataComponentCodec<Self> for CustomNameImpl {
-+    /// Vanilla sends the whole text component (`ComponentSerialization.STREAM_CODEC`), so the
-+    /// style and translations of a name reach the client.
-     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-+        use pumpkin_data::data_component_impl::DataComponentImpl;
-         let mut bytes = Vec::new();
--        NbtTag::String(self.name.clone().get_text().into_boxed_str())
-+        self.write_data()
-             .serialize(&mut NbtWriteHelperJava::new(&mut bytes))
-             .map_err(|e| WritingError::Message(e.to_string()))?;
-         seq.write_slice(&bytes)?;
+ #[derive(Clone, Debug)]
 diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
 --- a/crates/pumpkin-util/src/loot_table/parser.rs
 +++ b/crates/pumpkin-util/src/loot_table/parser.rs
@@ -1160,31 +1168,6 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
                      }
                  }
                  "set_damage" => LootFunctionKind::SetDamage {
-diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
---- a/crates/pumpkin-util/src/loot_table.rs
-+++ b/crates/pumpkin-util/src/loot_table.rs
-@@ -188,6 +188,21 @@ pub enum LootFunctionKind {
-         levels: LootNumberProvider,
-         options: Option<LootEnchantmentOptions>,
-     },
-+    /// Vanilla `enchant_randomly` with `include_additional_cost_component`, which also prices a
-+    /// villager trade.
-+    EnchantRandomlyWithCost {
-+        options: Option<LootEnchantmentOptions>,
-+        only_compatible: bool,
-+    },
-+    /// Vanilla `filtered` whose branches are `discard`: an item predicate and whether a stack
-+    /// that passes or fails it is discarded.
-+    Filtered {
-+        item_filter: serde_json::Value,
-+        discard_on_pass: bool,
-+        discard_on_fail: bool,
-+    },
-+    /// Vanilla `discard`: the stack becomes empty.
-+    Discard,
- }
-
- #[derive(Clone, Debug)]
 diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
 --- a/tools/pumpkin-codegen/src/loot_table.rs
 +++ b/tools/pumpkin-codegen/src/loot_table.rs

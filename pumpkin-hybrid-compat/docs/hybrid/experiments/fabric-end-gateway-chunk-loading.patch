@@ -1,7 +1,9 @@
 diff --git a/crates/pumpkin-core/src/block/blocks/end_gateway.rs b/crates/pumpkin-core/src/block/blocks/end_gateway.rs
 --- a/crates/pumpkin-core/src/block/blocks/end_gateway.rs
 +++ b/crates/pumpkin-core/src/block/blocks/end_gateway.rs
-@@ -31,13 +31,6 @@
+@@ -29,17 +29,10 @@ impl BlockBehaviour for EndGatewayBlock {
+             return;
+         };
 
 -        if end_gateway.is_cooling_down() {
 -            return;
@@ -19,10 +21,14 @@ diff --git a/crates/pumpkin-core/src/block/blocks/end_gateway.rs b/crates/pumpki
 +                .pending_end_gateways
 +                .push(Arc::downgrade(&block_entity));
          }
+     }
+
 diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pumpkin-core/src/block/entities/end_gateway.rs
 --- a/crates/pumpkin-core/src/block/entities/end_gateway.rs
 +++ b/crates/pumpkin-core/src/block/entities/end_gateway.rs
-@@ -8,7 +8,83 @@
+@@ -6,17 +6,94 @@ use pumpkin_util::math::vector2::Vector2;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::random::xoroshiro128::Xoroshiro;
  use pumpkin_util::random::{RandomGenerator, RandomImpl};
 +use pumpkin_world::level::Level;
  use pumpkin_world::world::BlockFlags;
@@ -107,15 +113,26 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +}
 +
  pub struct EndGatewayBlockEntity {
-@@ -19,2 +95,3 @@
+     pub position: BlockPos,
+     pub age: Mutex<i64>,
+     pub teleport_cooldown: Mutex<i32>,
+     pub exact_teleport: Mutex<bool>,
      pub exit_portal: Mutex<Option<BlockPos>>,
 +    pending_teleport: Mutex<Option<Box<PendingTeleport>>>,
  }
-@@ -56,2 +133,3 @@
+
+ impl BlockEntity for EndGatewayBlockEntity {
+@@ -54,6 +131,7 @@ impl BlockEntity for EndGatewayBlockEntity {
+             teleport_cooldown: Mutex::new(0),
+             exact_teleport: Mutex::new(exact_teleport),
              exit_portal: Mutex::new(exit_portal),
 +            pending_teleport: Mutex::new(None),
          }
-@@ -99,11 +177,12 @@
+     }
+
+@@ -97,15 +175,16 @@ impl BlockEntity for EndGatewayBlockEntity {
+
+     fn tick(&self, world: &Arc<World>) {
          let cooling_down = self.is_cooling_down();
 -        if let Ok(mut age) = self.age.lock() {
 +        let attention = self.age.lock().is_ok_and(|mut age| {
@@ -135,11 +152,19 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +        } else if attention && !self.has_pending_teleport() {
 +            self.trigger_cooldown(world, self.position);
          }
-@@ -160,2 +239,3 @@
+     }
+
+@@ -158,6 +237,7 @@ impl EndGatewayBlockEntity {
+             teleport_cooldown: Mutex::new(0),
+             exact_teleport: Mutex::new(false),
              exit_portal: Mutex::new(None),
 +            pending_teleport: Mutex::new(None),
          }
-@@ -223,27 +303,174 @@
+     }
+
+@@ -221,46 +301,193 @@ impl EndGatewayBlockEntity {
+         }
+     }
 
 -    #[must_use]
 -    pub fn get_portal_position(
@@ -335,7 +360,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 -        let exit_portal = self.exit_portal.lock().ok().and_then(|opt| *opt)?;
 -        let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
          let pos = if exact {
-@@ -251,8 +478,8 @@
+             exit_portal
          } else {
 -            Self::find_exit_position(current_level, exit_portal)
 +            Self::find_exit_position(world, exit_portal)
@@ -349,12 +374,18 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +            f64::from(pos.0.y),
 +            f64::from(pos.0.z) + 0.5,
          ))
-@@ -262,3 +489,3 @@
+     }
+
+     fn find_exit_position(level: &World, exit_portal: BlockPos) -> BlockPos {
          let search_center = BlockPos::new(exit_portal.0.x, exit_portal.0.y + 2, exit_portal.0.z);
 -        let tallest = Self::find_tallest_block(level, search_center, 5, false);
 +        let tallest = Self::find_tallest_block(level, search_center, EXIT_LANDING_RADIUS, false);
          tracing::debug!(
-@@ -274,4 +501,6 @@
+             "Best exit position for portal at {:?} is {:?}",
+             exit_portal,
+@@ -272,36 +499,46 @@ impl EndGatewayBlockEntity {
+     fn find_or_create_valid_teleport_pos(
+         level: &Arc<World>,
          end_gateway_pos: BlockPos,
 -    ) -> BlockPos {
 -        let exit_portal_xz = Self::find_exit_portal_xz_pos_tentative(level, end_gateway_pos);
@@ -363,7 +394,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +        let exit_portal_xz =
 +            Self::find_exit_portal_xz_pos_tentative(level, end_gateway_pos, chunks)?;
          let chunk_x = (exit_portal_xz.x / 16.0).floor() as i32;
-@@ -279,27 +508,35 @@
+         let chunk_z = (exit_portal_xz.z / 16.0).floor() as i32;
 
 -        let exit_portal_pos = Self::find_valid_spawn_in_chunk(level, chunk_x, chunk_z);
 -        let exit_portal_pos = exit_portal_pos.map_or_else(
@@ -422,22 +453,30 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +        chunks: &mut GatewayChunks,
 +    ) -> Option<Vector3<f64>> {
          let mut dir = Vector3::new(end_gateway_pos.0.x as f64, 0.0, end_gateway_pos.0.z as f64);
-@@ -316,3 +553,3 @@
+         let len = dir.x.hypot(dir.z);
+         if len > 0.0 {
+@@ -314,42 +551,45 @@ impl EndGatewayBlockEntity {
+         let mut exit_portal_xz = Vector3::new(dir.x * 1024.0, 0.0, dir.z * 1024.0);
+
          let mut chunk_limit = 16;
 -        while !Self::is_chunk_empty(level, exit_portal_xz) && chunk_limit > 0 {
 +        while !Self::is_chunk_empty(level, exit_portal_xz, chunks)? && chunk_limit > 0 {
              chunk_limit -= 1;
-@@ -323,3 +560,3 @@
+             exit_portal_xz.x -= dir.x * 16.0;
+             exit_portal_xz.z -= dir.z * 16.0;
+         }
+
          let mut forward_limit = 16;
 -        while Self::is_chunk_empty(level, exit_portal_xz) && forward_limit > 0 {
 +        while Self::is_chunk_empty(level, exit_portal_xz, chunks)? && forward_limit > 0 {
              forward_limit -= 1;
-@@ -329,25 +566,28 @@
+             exit_portal_xz.x += dir.x * 16.0;
+             exit_portal_xz.z += dir.z * 16.0;
+         }
 
 -        exit_portal_xz
-+        Some(exit_portal_xz)
-     }
-
+-    }
+-
 -    fn is_chunk_empty(level: &World, xz_pos: Vector3<f64>) -> bool {
 -        let chunk_x = (xz_pos.x / 16.0).floor() as i32;
 -        let chunk_z = (xz_pos.z / 16.0).floor() as i32;
@@ -456,6 +495,9 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 -                    }
 -                    pumpkin_world::chunk::palette::BlockPalette::Heterogeneous(_) => false,
 -                })
++        Some(exit_portal_xz)
++    }
++
 +    fn is_chunk_empty(
 +        level: &World,
 +        xz_pos: Vector3<f64>,
@@ -481,7 +523,11 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 -            .unwrap_or(true)
 +        })
      }
-@@ -451,6 +691,19 @@
+
+     fn find_tallest_block(
+@@ -449,32 +689,38 @@ impl EndGatewayBlockEntity {
+         }
+     }
 
 -    fn spawn_gateway_portal(world: &Arc<World>, portal_pos: BlockPos, exit_pos: BlockPos) {
 -        let origin = portal_pos;
@@ -504,7 +550,8 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 -            for dy in -2i32..=2 {
 +            for dy in -GATEWAY_FRAME_HALF_HEIGHT..=GATEWAY_FRAME_HALF_HEIGHT {
                  for dz in -1i32..=1 {
-@@ -459,20 +712,13 @@
+                     let same_x = dx == 0;
+                     let same_y = dy == 0;
                      let same_z = dz == 0;
 -                    let end = dy.abs() == 2;
 -                    let target = BlockPos::new(origin.0.x + dx, origin.0.y + dy, origin.0.z + dz);
@@ -534,7 +581,11 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +                    }
 +                    if same_y {
                          world.set_block_state(
-@@ -498,2 +744,52 @@
+                             &target,
+                             Block::AIR.default_state.id,
+@@ -496,5 +742,55 @@ impl EndGatewayBlockEntity {
+                 }
+             }
          }
 +        Some(())
 +    }
@@ -587,33 +638,52 @@ diff --git a/crates/pumpkin-core/src/block/entities/end_gateway.rs b/crates/pump
 +        level.shutdown().await;
 +        Ok(())
      }
+ }
 diff --git a/crates/pumpkin-core/src/plugin/mod.rs b/crates/pumpkin-core/src/plugin/mod.rs
 --- a/crates/pumpkin-core/src/plugin/mod.rs
 +++ b/crates/pumpkin-core/src/plugin/mod.rs
-@@ -40,3 +40,3 @@
+@@ -63,7 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+ /// Bump this whenever the public plugin API or any event layout changes in a way
  /// that makes old binary plugins incompatible.
--pub const PLUGIN_API_VERSION: u32 = 7;
-+pub const PLUGIN_API_VERSION: u32 = 8;
+-pub const PLUGIN_API_VERSION: u32 = 11;
++pub const PLUGIN_API_VERSION: u32 = 12;
+
+ const PLUGIN_DIR: &str = "./plugins";
 
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -293,2 +293,5 @@
+@@ -345,6 +345,9 @@ pub struct World {
+     /// active chunks instead of scanning every loaded block entity each tick.
+     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
      pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
 +    pub(crate) pending_end_gateways: crossbeam::queue::SegQueue<Weak<dyn BlockEntity>>,
 +    gateway_arrivals:
 +        std::sync::Mutex<Vec<(i64, crate::block::entities::end_gateway::GatewayChunks)>>,
      /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
-@@ -457,2 +460,4 @@
+     pub custom_data: std::sync::Mutex<NbtCompound>,
+     /// Persistent custom data for block entities at specific positions
+@@ -543,6 +546,8 @@ impl World {
+             server,
+             block_entities: DashMap::new(),
              pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
 +            pending_end_gateways: crossbeam::queue::SegQueue::new(),
 +            gateway_arrivals: std::sync::Mutex::default(),
              custom_data: std::sync::Mutex::new(custom_data),
-@@ -1874,2 +1879,3 @@
+             custom_block_entity_data: DashMap::new(),
+             encoded_chunk_cache: DashMap::new(),
+@@ -2133,6 +2138,7 @@ impl World {
+                 }
+             }
          });
 +        self.resume_end_gateways();
          // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-@@ -7000,2 +7006,48 @@
+         self.flush_comparator_updates(&block_entities);
+         let block_entity_elapsed = t_be.elapsed();
+@@ -7390,6 +7396,52 @@ impl World {
+     }
+
      /// Sends output-signal updates for block entities changed this tick, in list order.
 +    pub(crate) fn hold_gateway_arrival(
 +        &self,
@@ -662,3 +732,5 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
 +    }
 +
      fn flush_comparator_updates(self: &Arc<Self>, block_entities: &[Arc<dyn BlockEntity>]) {
+         for be in block_entities {
+             // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.

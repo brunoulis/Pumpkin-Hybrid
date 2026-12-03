@@ -1,37 +1,7 @@
-diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
---- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
-+++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
-@@ -16,8 +16,9 @@
-     SniperDuel,
-     TwoBirdsOneArrow,
-     Arbalistic,
--    EnterDimension {
--        dimension: String,
-+    ChangedDimension {
-+        from: &'static str,
-+        to: &'static str,
-     },
-     SleptInBed,
-     ConsumeItem {
-@@ -365,9 +366,12 @@
-                 self.trigger_criterion_event("minecraft:killed_by_arrow", |_cond| true);
-             }
-
--            AdvancementTrigger::EnterDimension { dimension } => {
-+            AdvancementTrigger::ChangedDimension { from, to } => {
-+                if from == to {
-+                    return;
-+                }
-                 self.trigger_criterion_event("minecraft:changed_dimension", |cond| match cond {
--                    CriterionConditions::ChangedDimension(pred) => pred.matches(None, &dimension),
-+                    CriterionConditions::ChangedDimension(pred) => pred.matches(Some(from), to),
-                     CriterionConditions::Custom { .. } => true,
-                     _ => false,
-                 });
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -5002,16 +5002,6 @@
+@@ -5284,16 +5284,6 @@ impl Player {
                  self.change_world_chunks(&current_world.level, &new_world);
                  self.living_entity.entity.set_world(new_world.clone());
 
@@ -48,7 +18,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
                  let last_death_location = self
                      .last_death_location
                      .lock()
-@@ -5087,6 +5077,11 @@
+@@ -5371,6 +5361,11 @@ impl Player {
                  player.request_teleport(position, yaw, pitch);
                  drop(transition);
 
@@ -57,6 +27,36 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
 +                    to: new_world.dimension.minecraft_name,
 +                });
 +
-                 let mut changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
+                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                      player: player.clone(),
                      from_world: current_world,
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -16,8 +16,9 @@ pub enum AdvancementTrigger {
+     SniperDuel,
+     TwoBirdsOneArrow,
+     Arbalistic,
+-    EnterDimension {
+-        dimension: String,
++    ChangedDimension {
++        from: &'static str,
++        to: &'static str,
+     },
+     SleptInBed,
+     ConsumeItem {
+@@ -384,9 +385,12 @@ impl Player {
+                 self.trigger_criterion_event("minecraft:killed_by_arrow", |_cond| true);
+             }
+
+-            AdvancementTrigger::EnterDimension { dimension } => {
++            AdvancementTrigger::ChangedDimension { from, to } => {
++                if from == to {
++                    return;
++                }
+                 self.trigger_criterion_event("minecraft:changed_dimension", |cond| match cond {
+-                    CriterionConditions::ChangedDimension(pred) => pred.matches(None, &dimension),
++                    CriterionConditions::ChangedDimension(pred) => pred.matches(Some(from), to),
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+                 });

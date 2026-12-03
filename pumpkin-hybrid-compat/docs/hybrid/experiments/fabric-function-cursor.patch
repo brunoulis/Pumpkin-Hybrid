@@ -1,16 +1,19 @@
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -107,6 +107,54 @@
-     }
+@@ -103,6 +103,71 @@ pub struct BuiltinDatapack {
+     >,
  }
- 
+
 +// Each body keeps its own command text and progress. Only expanded lines need new strings.
 +struct FunctionBody {
 +    lines: Arc<[String]>,
 +    expanded: Vec<(usize, String)>,
 +    next_line: usize,
 +    next_expansion: usize,
++    /// Counts each line against the thread's function chain limits.
++    budgeted: bool,
++    limit: Option<FunctionRunError>,
 +}
 +
 +impl FunctionBody {
@@ -18,16 +21,18 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +        id: &str,
 +        lines: Arc<[String]>,
 +        arguments: Option<&NbtCompound>,
-+        mut validate: impl FnMut(&str) -> Result<(), String>,
-+    ) -> Result<Self, String> {
++        mut validate: impl FnMut(&str) -> Result<(), FunctionRunError>,
++    ) -> Result<Self, FunctionRunError> {
 +        let mut expanded = Vec::new();
 +        for (index, line) in lines.iter().enumerate() {
 +            let Some(template) = line.strip_prefix('$') else {
 +                continue;
 +            };
-+            let args = arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
-+            let command =
-+                function_macro::expand(template, args).map_err(|error| format!("{id}: {error}"))?;
++            let args = arguments.ok_or_else(|| {
++                FunctionRunError::Instantiation(format!("Missing arguments to function {id}"))
++            })?;
++            let command = function_macro::expand(template, args)
++                .map_err(|error| FunctionRunError::Instantiation(format!("{id}: {error}")))?;
 +            validate(&command)?;
 +            expanded.push((index, command));
 +        }
@@ -36,12 +41,24 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +            expanded,
 +            next_line: 0,
 +            next_expansion: 0,
++            budgeted: false,
++            limit: None,
 +        })
 +    }
 +
 +    fn next_line(&mut self) -> Option<&str> {
 +        let index = self.next_line;
 +        let line = self.lines.get(index)?;
++        if self.budgeted {
++            if let Some(error) = DatapackManager::boundary_limit() {
++                self.limit = Some(error);
++                return None;
++            }
++            if !FunctionChainGuard::count_command() {
++                self.limit = Some(FunctionRunError::CommandChainLimitExceeded);
++                return None;
++            }
++        }
 +        self.next_line += 1;
 +        if let Some((at, command)) = self.expanded.get(self.next_expansion)
 +            && *at == index
@@ -56,7 +73,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
  pub struct DatapackManager {
      builtin: BuiltinDatapack,
      loaded_packs: RwLock<Vec<LoadedDatapack>>,
-@@ -1115,10 +1163,10 @@
+@@ -1440,10 +1505,10 @@ impl DatapackManager {
                  }
                  Ok(())
              },
@@ -69,52 +86,71 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
                      server
                          .command_dispatcher
                          .load()
-@@ -1152,7 +1200,7 @@
+@@ -1477,7 +1542,7 @@ impl DatapackManager {
          name: &str,
          arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
-         mut validate: impl FnMut(&str) -> Result<(), String>,
+         mut validate: impl FnMut(&str) -> Result<(), FunctionRunError>,
 -        mut visit: impl FnMut(&mut dyn Iterator<Item = &str>) -> ControlFlow<usize, usize>,
 +        mut visit: impl FnMut(&mut FunctionBody) -> ControlFlow<usize, usize>,
-     ) -> Result<(usize, usize), String> {
-         let _call = FUNCTION_DEPTH.with(|depth| {
-             if depth.get() == 64 {
-@@ -1195,27 +1243,8 @@
-         let bodies = functions.len();
-         let mut total_executed = 0;
-         for (id, lines) in functions {
+     ) -> Result<(usize, usize), FunctionRunError> {
+         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
+             let tags = self
+@@ -1521,40 +1586,10 @@ impl DatapackManager {
+             if let Some(error) = Self::boundary_limit() {
+                 return Err(error);
+             }
 -            let mut expanded = Vec::new();
 -            for (index, line) in lines.iter().enumerate() {
 -                let Some(template) = line.strip_prefix('$') else {
 -                    continue;
 -                };
--                let args =
--                    arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
+-                let args = arguments.ok_or_else(|| {
+-                    FunctionRunError::Instantiation(format!("Missing arguments to function {id}"))
+-                })?;
 -                let command = function_macro::expand(template, args)
--                    .map_err(|error| format!("{id}: {error}"))?;
+-                    .map_err(|error| FunctionRunError::Instantiation(format!("{id}: {error}")))?;
 -                validate(&command)?;
 -                expanded.push((index, command));
 -            }
 -            let mut expanded = expanded.iter().peekable();
--            let mut lines = lines.iter().enumerate().map(|(index, line)| {
--                if expanded.peek().is_some_and(|(at, _)| *at == index) {
+-            let mut limit = None;
+-            // The chain limits are checked before each line is handed out.
+-            let mut lines = lines.iter().enumerate().map_while(|(index, line)| {
+-                if let Some(error) = Self::boundary_limit() {
+-                    limit = Some(error);
+-                    return None;
+-                }
+-                if !FunctionChainGuard::count_command() {
+-                    limit = Some(FunctionRunError::CommandChainLimitExceeded);
+-                    return None;
+-                }
+-                Some(if expanded.peek().is_some_and(|(at, _)| *at == index) {
 -                    expanded.next().expect("expanded command").1.as_str()
 -                } else {
 -                    line.as_str()
--                }
+-                })
 -            });
--            match visit(&mut lines) {
+-            let flow = visit(&mut lines);
+-            drop(lines);
+-            if let Some(error) = limit.or_else(Self::boundary_limit) {
 +            let mut body = FunctionBody::prepare(&id, lines, arguments, &mut validate)?;
-+            match visit(&mut body) {
-                 ControlFlow::Continue(executed) => total_executed += executed,
-                 ControlFlow::Break(executed) => {
-                     total_executed += executed;
-@@ -2265,7 +2294,55 @@
- }
++            body.budgeted = true;
++            let flow = visit(&mut body);
++            if let Some(error) = body.limit.take().or_else(Self::boundary_limit) {
+                 return Err(error);
+             }
+             match flow {
+@@ -2931,10 +2966,61 @@ fn load_recipes_from_dir(
  #[cfg(test)]
  mod tests {
--    use super::{ControlFlow, DatapackManager};
-+    use super::{Arc, ControlFlow, DatapackManager, FunctionBody, NbtCompound, NbtTag};
-+
+     use super::{
+-        ControlFlow, DatapackManager, FunctionChainGuard, FunctionRunError, MAX_FUNCTION_CHAIN_COMMANDS,
+-        MAX_FUNCTION_CHAIN_DEPTH, enable_legacy_pack_features,
++        Arc, ControlFlow, DatapackManager, FunctionBody, FunctionChainGuard, FunctionRunError,
++        MAX_FUNCTION_CHAIN_COMMANDS, MAX_FUNCTION_CHAIN_DEPTH, NbtCompound, NbtTag,
++        enable_legacy_pack_features,
+     };
+
 +    #[test]
 +    fn function_body_can_resume_with_its_original_macro_arguments() {
 +        fn start() -> FunctionBody {
@@ -157,15 +193,46 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +            Ok(())
 +        });
 +        assert_eq!(
-+            result.err().as_deref(),
-+            Some("test:invalid: Missing argument y")
++            result.err(),
++            Some(FunctionRunError::Instantiation(
++                "test:invalid: Missing argument y".to_owned()
++            ))
 +        );
 +        assert_eq!(validated, ["first 3"]);
 +    }
- 
++
      #[test]
-     fn function_dispatch_releases_the_functions_lock() {
-@@ -2291,7 +2368,9 @@
+     fn function_chain_depth_is_bounded_instead_of_recursing_forever() {
+         // Unbounded entry is refused instead of overflowing the stack.
+@@ -2983,8 +3069,11 @@ mod tests {
+             let _guard = FunctionChainGuard::enter().expect("chain must start");
+             let mut visited = 0;
+             let error = manager
+-                .visit_function_lines("test:wide", None, |_| Ok(()), |lines| {
+-                    let count = lines.count();
++                .visit_function_lines("test:wide", None, |_| Ok(()), |body| {
++                    let mut count = 0;
++                    while body.next_line().is_some() {
++                        count += 1;
++                    }
+                     visited += count;
+                     ControlFlow::Continue(count)
+                 })
+@@ -2997,8 +3086,11 @@ mod tests {
+             let _guard = FunctionChainGuard::enter().expect("next chain must start");
+             let mut visited = 0;
+             let error = manager
+-                .visit_function_lines("test:wide", None, |_| Ok(()), |lines| {
+-                    let count = lines.count();
++                .visit_function_lines("test:wide", None, |_| Ok(()), |body| {
++                    let mut count = 0;
++                    while body.next_line().is_some() {
++                        count += 1;
++                    }
+                     visited += count;
+                     ControlFlow::Continue(count)
+                 })
+@@ -3053,7 +3145,9 @@ mod tests {
                          .try_write()
                          .expect("function dispatch must not hold the functions read lock");
                      drop(functions);
@@ -176,7 +243,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
                      ControlFlow::Continue(visited.len())
                  },
              )
-@@ -2328,7 +2407,9 @@
+@@ -3090,7 +3184,9 @@ mod tests {
                  None,
                  |_| Ok(()),
                  |lines| {

@@ -1,7 +1,133 @@
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -18,7 +18,10 @@ use pumpkin_world::poi::{PoiStorage, SectionPos};
+ use rayon::prelude::*;
+ use std::sync::atomic::Ordering::Relaxed;
+ use std::sync::{Arc, RwLock, Weak};
+-use std::{collections::HashMap, sync::atomic::Ordering};
++use std::{
++    collections::{BTreeMap, HashMap, btree_map::Entry},
++    sync::atomic::Ordering,
++};
+ use tracing::{debug, error, info, trace, warn};
+
+ mod active_chunks;
+@@ -165,7 +168,11 @@ use pumpkin_world::{
+     CURRENT_BEDROCK_MC_VERSION, biome,
+     chunk::{io::Dirtiable, palette::bedrock_water_state},
+ };
+-use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
++use pumpkin_world::{
++    chunk::{ChunkBlockReplacement, ChunkData},
++    chunk_system::ChunkPos,
++    world::BlockAccessor,
++};
+ use pumpkin_world::{
+     level::Level,
+     tick::{TickPriority, order},
+@@ -6359,6 +6366,58 @@ impl World {
+         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+     }
+
++    /// Replaces a group of loaded blocks only when all expected states match.
++    /// World callbacks run after the section locks and loaded-chunk guards have been released.
++    #[must_use]
++    pub fn replace_blocks_atomically(
++        self: &Arc<Self>,
++        changes: &[(BlockPos, BlockStateId, BlockStateId)],
++        flags: BlockFlags,
++    ) -> bool {
++        let mut chunks = BTreeMap::new();
++        for &(position, expected, replacement) in changes {
++            if !self.is_in_build_limit(position) {
++                return false;
++            }
++            let (coordinate, relative) = position.chunk_and_chunk_relative_position();
++            let (chunk, edits) = match chunks.entry((coordinate.x, coordinate.y)) {
++                Entry::Occupied(entry) => entry.into_mut(),
++                Entry::Vacant(entry) => {
++                    // Pin each chunk in the map during the edit. Multiple coordinates can
++                    // share a shard, so acquiring another guard must never wait on a writer.
++                    let Some(chunk) = self.level.loaded_chunks.try_get(&coordinate).try_unwrap()
++                    else {
++                        return false;
++                    };
++                    entry.insert((chunk, Vec::new()))
++                }
++            };
++            let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
++                return false;
++            };
++            edits.push(ChunkBlockReplacement {
++                relative: [relative.x as usize, y, relative.z as usize],
++                expected,
++                replacement,
++            });
++        }
++        let groups: Vec<_> = chunks
++            .values()
++            .map(|(chunk, edits)| (chunk.value().as_ref(), edits.as_slice()))
++            .collect();
++        if !ChunkData::replace_blocks_atomically(&groups) {
++            return false;
++        }
++        drop(chunks);
++
++        for &(position, expected, replacement) in changes {
++            if self.get_block_state_id_if_loaded(&position) == Some(replacement) {
++                self.on_block_state_set(&position, expected, replacement, flags);
++            }
++        }
++        true
++    }
++
+     /// Writes the state into the loaded chunk
+     fn write_block_state_if(
+         &self,
+@@ -9878,6 +9937,37 @@ mod tests {
+         Ok(())
+     }
+
++    #[tokio::test]
++    async fn block_group_replacement_requires_every_chunk_to_be_loaded()
++    -> Result<(), Box<dyn std::error::Error>> {
++        use crate::entity::ai::test_support::world;
++        use pumpkin_data::BlockStateId;
++        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
++
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        world
++            .level
++            .loaded_chunks
++            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
++        let north = BlockPos::new(0, 64, 15);
++        let south = BlockPos::new(0, 64, 16);
++        let air = BlockStateId::AIR;
++        let stone = Block::STONE.default_state.id;
++        let changes = [(south, air, stone), (north, air, stone)];
++        assert!(!world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
++        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(air));
++
++        world
++            .level
++            .loaded_chunks
++            .insert(Vector2::new(0, 1), ChunkData::empty_sync(0, 1));
++        assert!(world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
++        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(stone));
++        assert_eq!(world.get_block_state_id_if_loaded(&south), Some(stone));
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn forced_chunk_ready_only_with_terrain_and_active_entities()
+     -> Result<(), Box<dyn std::error::Error>> {
+diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/chunk/mod.rs
 --- a/crates/pumpkin-world/src/chunk/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/mod.rs
-@@ -87,6 +87,13 @@
-     pub custom_data: std::sync::Mutex<NbtCompound>,
+@@ -165,6 +165,13 @@ pub struct ChunkData {
+     pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
  }
 
 +pub struct ChunkBlockReplacement {
@@ -14,7 +140,7 @@
  pub struct ChunkEntityData {
      /// Chunk X
      pub x: i32,
-@@ -523,54 +530,66 @@
+@@ -601,54 +608,66 @@ impl ChunkSections {
                  return Some(replaced_block_state_id);
              }
 
@@ -123,7 +249,7 @@
      }
 
      pub fn set_relative_biome(
-@@ -741,50 +760,12 @@
+@@ -821,50 +840,12 @@ impl ChunkData {
                  if replaced_id != new_state_id {
                      modified = true;
                      changed_columns.insert((rel_x, rel_z));
@@ -180,7 +306,7 @@
                  }
                  results.push((rel_x, y, rel_z, replaced_id));
              }
-@@ -797,18 +778,96 @@
+@@ -877,18 +858,96 @@ impl ChunkData {
          drop(sections);
          drop(random_tick_sections_guard);
 
@@ -281,10 +407,11 @@
      }
 
      fn update_heightmap(
-@@ -1050,6 +1109,112 @@
+@@ -1129,6 +1188,112 @@ mod tests {
+         }
      }
 
-     #[test]
++    #[test]
 +    fn block_replacements_validate_both_chunks_before_committing() {
 +        use super::{ChunkBlockReplacement, ChunkData, ChunkHeightmapType};
 +        use crate::chunk::io::Dirtiable;
@@ -390,127 +517,6 @@
 +        assert_eq!(east.section.get_block_absolute_y(0, y, 4), expected);
 +    }
 +
-+    #[test]
+     #[test]
      fn placed_blocks_update_only_their_heightmap_column() {
          use super::{ChunkData, ChunkHeightmapType};
-
---- a/crates/pumpkin-core/src/world/mod.rs
-+++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -17,7 +17,10 @@
- use rayon::prelude::*;
- use std::sync::atomic::Ordering::Relaxed;
- use std::sync::{Arc, RwLock, Weak};
--use std::{collections::HashMap, sync::atomic::Ordering};
-+use std::{
-+    collections::{BTreeMap, HashMap, btree_map::Entry},
-+    sync::atomic::Ordering,
-+};
- use tracing::{debug, error, info, warn};
-
- mod active_chunks;
-@@ -168,7 +171,7 @@
-     chunk::{io::Dirtiable, palette::bedrock_water_state},
- };
- use pumpkin_world::{
--    chunk::ChunkData,
-+    chunk::{ChunkBlockReplacement, ChunkData},
-     chunk_system::{ChunkLoading, ChunkPos},
-     world::BlockAccessor,
- };
-@@ -6164,6 +6167,58 @@
-         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
-     }
-
-+    /// Replaces a group of loaded blocks only when all expected states match.
-+    /// World callbacks run after the section locks and loaded-chunk guards have been released.
-+    #[must_use]
-+    pub fn replace_blocks_atomically(
-+        self: &Arc<Self>,
-+        changes: &[(BlockPos, BlockStateId, BlockStateId)],
-+        flags: BlockFlags,
-+    ) -> bool {
-+        let mut chunks = BTreeMap::new();
-+        for &(position, expected, replacement) in changes {
-+            if !self.is_in_build_limit(position) {
-+                return false;
-+            }
-+            let (coordinate, relative) = position.chunk_and_chunk_relative_position();
-+            let (chunk, edits) = match chunks.entry((coordinate.x, coordinate.y)) {
-+                Entry::Occupied(entry) => entry.into_mut(),
-+                Entry::Vacant(entry) => {
-+                    // Pin each chunk in the map during the edit. Multiple coordinates can
-+                    // share a shard, so acquiring another guard must never wait on a writer.
-+                    let Some(chunk) = self.level.loaded_chunks.try_get(&coordinate).try_unwrap()
-+                    else {
-+                        return false;
-+                    };
-+                    entry.insert((chunk, Vec::new()))
-+                }
-+            };
-+            let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
-+                return false;
-+            };
-+            edits.push(ChunkBlockReplacement {
-+                relative: [relative.x as usize, y, relative.z as usize],
-+                expected,
-+                replacement,
-+            });
-+        }
-+        let groups: Vec<_> = chunks
-+            .values()
-+            .map(|(chunk, edits)| (chunk.value().as_ref(), edits.as_slice()))
-+            .collect();
-+        if !ChunkData::replace_blocks_atomically(&groups) {
-+            return false;
-+        }
-+        drop(chunks);
-+
-+        for &(position, expected, replacement) in changes {
-+            if self.get_block_state_id_if_loaded(&position) == Some(replacement) {
-+                self.on_block_state_set(&position, expected, replacement, flags);
-+            }
-+        }
-+        true
-+    }
-+
-     /// Writes the state into the loaded chunk
-     fn write_block_state_if(
-         &self,
-@@ -9086,6 +9141,37 @@
-     }
-
-     #[tokio::test]
-+    async fn block_group_replacement_requires_every_chunk_to_be_loaded()
-+    -> Result<(), Box<dyn std::error::Error>> {
-+        use crate::entity::ai::test_support::world;
-+        use pumpkin_data::BlockStateId;
-+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-+
-+        let folder = tempfile::tempdir()?;
-+        let world = world(&folder);
-+        world
-+            .level
-+            .loaded_chunks
-+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-+        let north = BlockPos::new(0, 64, 15);
-+        let south = BlockPos::new(0, 64, 16);
-+        let air = BlockStateId::AIR;
-+        let stone = Block::STONE.default_state.id;
-+        let changes = [(south, air, stone), (north, air, stone)];
-+        assert!(!world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
-+        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(air));
-+
-+        world
-+            .level
-+            .loaded_chunks
-+            .insert(Vector2::new(0, 1), ChunkData::empty_sync(0, 1));
-+        assert!(world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
-+        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(stone));
-+        assert_eq!(world.get_block_state_id_if_loaded(&south), Some(stone));
-+        Ok(())
-+    }
-+
-+    #[tokio::test]
-     async fn forced_chunk_ready_only_with_terrain_and_active_entities()
-     -> Result<(), Box<dyn std::error::Error>> {
-         use crate::entity::ai::test_support::world;

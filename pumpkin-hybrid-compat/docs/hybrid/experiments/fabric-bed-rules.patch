@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/src/block/blocks/bed.rs
 --- a/crates/pumpkin-core/src/block/blocks/bed.rs
 +++ b/crates/pumpkin-core/src/block/blocks/bed.rs
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@ use crate::entity::passive::villager::VillagerEntity;
  use crate::world::{Explosion, ExplosionInteraction};
  use pumpkin_data::block_properties::BedPart;
  use pumpkin_data::damage::DamageType;
@@ -9,19 +9,18 @@ diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/s
  use pumpkin_data::entity::EntityType;
  use pumpkin_data::tag::{Block as BlockTag, Taggable};
  use pumpkin_data::translation;
-@@ -12,6 +13,7 @@
- use pumpkin_util::GameMode;
+@@ -14,6 +15,7 @@ use pumpkin_util::GameMode;
+ use pumpkin_util::math::boundingbox::BoundingBox;
  use pumpkin_util::math::position::BlockPos;
  use pumpkin_util::math::vector3::Vector3;
 +use pumpkin_util::text::TextComponent;
  use pumpkin_world::world::BlockFlags;
 
  use crate::block::registry::BlockActionResult;
-@@ -25,6 +27,19 @@
- use pumpkin_data::HorizontalFacingExt;
+@@ -28,6 +30,19 @@ use pumpkin_data::HorizontalFacingExt;
 
  type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
-+
+
 +pub(super) fn declared_bed_message(rule: BedRule) -> Option<TextComponent> {
 +    serde_json::from_str(rule.error_message?).ok()
 +}
@@ -34,23 +33,24 @@ diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/s
 +        )
 +    })
 +}
-
++
  const NO_SLEEP_IDS: &[u16] = &[
      EntityType::BLAZE.id,
-@@ -220,7 +235,11 @@
+     EntityType::BOGGED.id,
+@@ -222,7 +237,11 @@ impl BedBlock {
          };
 
-         // Explode if bed rule explodes (EnvironmentAttributes.BED_RULE)
--        if world.dimension.bed_rule.explodes {
+         // BedRule.destroyOnUse: BedBlock explodes
+-        if world.dimension.bed_rule.destroy_on_use {
 +        let rule = world.dimension.bed_rule;
-+        if rule.explodes {
++        if rule.destroy_on_use {
 +            if let Some(message) = declared_bed_message(rule) {
 +                player.send_system_message_raw(&message, true);
 +            }
              world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
              world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
 
-@@ -236,17 +255,11 @@
+@@ -238,17 +257,11 @@ impl BedBlock {
          }
 
          let is_dark = world.is_dark_outside();
@@ -71,7 +71,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/s
              return BlockActionResult::SuccessServer;
          }
 
-@@ -314,12 +327,6 @@
+@@ -330,13 +343,7 @@ impl BedBlock {
 
          // Make sure the time and weather allows sleep
          if !can_sleep {
@@ -85,10 +85,11 @@ diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/s
 +            player.send_system_message_raw(&sleep_denied_message(rule), true);
              return BlockActionResult::SuccessServer;
          }
+
 diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-core/src/block/blocks/straw_bed.rs
 --- a/crates/pumpkin-core/src/block/blocks/straw_bed.rs
 +++ b/crates/pumpkin-core/src/block/blocks/straw_bed.rs
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ use std::sync::Arc;
 
  use crate::block::entities::bed::BedBlockEntity;
  use pumpkin_data::block_properties::BedPart;
@@ -96,16 +97,16 @@ diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-
  use pumpkin_data::sound::{Sound, SoundCategory};
  use pumpkin_data::translation;
  use pumpkin_data::{Block, BlockState, BlockStateId};
-@@ -10,6 +11,8 @@
- use pumpkin_util::math::position::BlockPos;
+@@ -11,6 +12,8 @@ use pumpkin_util::math::position::BlockPos;
  use pumpkin_util::text::TextComponent;
  use pumpkin_world::world::BlockFlags;
-+
-+use super::bed::{declared_bed_message, sleep_denied_message};
 
++use super::bed::{declared_bed_message, sleep_denied_message};
++
  use crate::block::registry::BlockActionResult;
  use crate::block::{
-@@ -233,13 +236,6 @@
+     BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
+@@ -233,13 +236,6 @@ impl StrawBedBlock {
          bed_head_pos: BlockPos,
          bed_foot_pos: BlockPos,
      ) -> Option<TextComponent> {
@@ -119,17 +120,17 @@ diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-
          if world.get_block_state(&bed_head_pos.up()).is_solid()
              || world.get_block_state(&bed_foot_pos.up()).is_solid()
          {
-@@ -305,6 +301,27 @@
+@@ -305,6 +301,27 @@ impl StrawBedBlock {
              (position.offset(bed_props.facing.to_offset()), *position)
          };
 
 +        let rule = world.dimension.straw_bed_rule.unwrap_or(BedRule {
 +            can_set_spawn: BedRuleOption::Never,
-+            explodes: false,
++            destroy_on_use: false,
 +            error_message: None,
 +            ..world.dimension.bed_rule
 +        });
-+        if rule.explodes {
++        if rule.destroy_on_use {
 +            if let Some(message) = declared_bed_message(rule) {
 +                player.send_system_message_raw(&message, true);
 +            }
@@ -147,7 +148,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-
          if let Some(message) = Self::sleep_refusal(
              world,
              player,
-@@ -316,6 +333,25 @@
+@@ -316,6 +333,25 @@ impl StrawBedBlock {
              return BlockActionResult::SuccessServer;
          }
 
@@ -173,10 +174,30 @@ diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-
          if let Some(server) = world.server.upgrade() {
              let mut event =
                  crate::plugin::api::events::player::player_bed::PlayerBedEnterEvent::new(
+diff --git a/crates/pumpkin-core/src/data/datapack/dimension_type.rs b/crates/pumpkin-core/src/data/datapack/dimension_type.rs
+--- a/crates/pumpkin-core/src/data/datapack/dimension_type.rs
++++ b/crates/pumpkin-core/src/data/datapack/dimension_type.rs
+@@ -121,6 +121,8 @@ fn bed_rule(attributes: &NbtCompound) -> Result<BedRule, &'static str> {
+             can_sleep: BedRuleOption::WhenDark,
+             can_set_spawn: BedRuleOption::Always,
+             destroy_on_use: false,
++            destroy_on_leave: false,
++            error_message: None,
+         });
+     };
+     let NbtTag::Compound(rule) = tag else {
+@@ -143,5 +145,7 @@ fn bed_rule(attributes: &NbtCompound) -> Result<BedRule, &'static str> {
+         can_sleep: option("can_sleep")?,
+         can_set_spawn: option("can_set_spawn")?,
+         destroy_on_use: rule.get_bool("destroy_on_use").unwrap_or(false),
++        destroy_on_leave: false,
++        error_message: None,
+     })
+ }
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -2771,9 +2771,14 @@
+@@ -2836,9 +2836,14 @@ impl Player {
          }
 
          let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
@@ -196,10 +217,10 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
 diff --git a/tools/pumpkin-codegen/src/dimension.rs b/tools/pumpkin-codegen/src/dimension.rs
 --- a/tools/pumpkin-codegen/src/dimension.rs
 +++ b/tools/pumpkin-codegen/src/dimension.rs
-@@ -327,7 +327,10 @@
+@@ -327,7 +327,10 @@ pub fn build() -> TokenStream {
                      can_sleep: #can_sleep_token,
                      can_set_spawn: #can_set_spawn_token,
-                     explodes: #explodes,
+                     destroy_on_use: #destroy_on_use,
 +                    destroy_on_leave: false,
 +                    error_message: None,
                  },
@@ -207,19 +228,20 @@ diff --git a/tools/pumpkin-codegen/src/dimension.rs b/tools/pumpkin-codegen/src/
                  timelines: #timelines_literal,
              };
          });
-@@ -356,6 +359,8 @@
+@@ -356,6 +359,8 @@ pub fn build() -> TokenStream {
              pub can_sleep: BedRuleOption,
              pub can_set_spawn: BedRuleOption,
-             pub explodes: bool,
+             pub destroy_on_use: bool,
 +            pub destroy_on_leave: bool,
 +            pub error_message: Option<&'static str>,
          }
 
          impl BedRule {
-@@ -415,5 +420,6 @@
+@@ -415,6 +420,7 @@ pub fn build() -> TokenStream {
              pub can_start_raid: bool,
              pub nether_portal_spawns_piglin: bool,
              pub bed_rule: BedRule,
 +            pub straw_bed_rule: Option<BedRule>,
              pub timelines: Option<&'static str>,
          }
+

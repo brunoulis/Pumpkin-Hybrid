@@ -146,15 +146,15 @@ diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin
 diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
 --- a/crates/pumpkin-world/src/level.rs
 +++ b/crates/pumpkin-world/src/level.rs
-@@ -205,6 +205,7 @@ impl Level {
-         let main_folder = &level_folder.root_folder;
+@@ -209,6 +209,7 @@ impl Level {
+         });
 
          let mut is_flat = false;
 +        let mut flat_features = false;
          let mut flat_layers = Vec::new();
          let mut flat_biome = "minecraft:plains".to_string();
          let mut generator_settings_name: Option<String> = None;
-@@ -237,6 +238,7 @@ impl Level {
+@@ -229,6 +230,7 @@ impl Level {
                              .map(|p| p.settings)
                      });
                  if let Some(flat_settings) = flat_settings {
@@ -162,7 +162,7 @@ diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.
                      flat_layers = flat_settings.to_flat_layers();
                      structure_overrides = flat_settings.structure_overrides_vec();
                      flat_biome = flat_settings.biome;
-@@ -251,7 +253,7 @@ impl Level {
+@@ -243,7 +245,7 @@ impl Level {
          let dim_min_y = dimension.min_y;
          let dim_height = dimension.height;
          let seed = Seed(seed as u64);
@@ -171,7 +171,7 @@ diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.
              seed,
              dimension,
              is_flat,
-@@ -260,7 +262,11 @@ impl Level {
+@@ -252,7 +254,11 @@ impl Level {
              generator_settings_name.as_deref(),
              biome_source.as_ref(),
              structure_overrides.as_deref(),

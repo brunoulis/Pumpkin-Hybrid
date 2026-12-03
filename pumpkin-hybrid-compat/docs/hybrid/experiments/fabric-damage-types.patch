@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -88,6 +88,10 @@
+@@ -97,6 +97,10 @@ pub struct BuiltinDatapack {
      pub crafting_recipes: Vec<DynamicRecipe>,
      pub dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
      pub timeline_tags: std::collections::BTreeMap<String, Vec<String>>,
@@ -12,7 +12,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
      pub functions: HashMap<String, Arc<[String]>>,
      pub function_tags: HashMap<String, Vec<String>>,
      pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
-@@ -247,7 +251,7 @@
+@@ -387,7 +391,7 @@ impl DatapackManager {
          let mut all_test_instances: TestInstanceRegistry = HashMap::new();
          let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
          let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
@@ -21,20 +21,18 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
          let mut all_loot_tables = self.builtin.loot_tables.clone();
 
          // Embedded test instances are compile-time constants and always load,
-@@ -307,6 +311,7 @@
-         load_bundled_datapacks(enabled_packs, &mut acc, &mut loaded_packs_vec);
+@@ -454,6 +458,7 @@ impl DatapackManager {
+         );
 
          let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 +        publish_damage_type_tags(&self.builtin.damage_type_tags, &damage_type_registry);
 
          let disk_recipe_ids: std::collections::HashSet<_> = all_recipes
              .iter()
-@@ -1716,6 +1721,45 @@
-     );
-
+@@ -2123,6 +2128,45 @@ fn build_damage_type_registry(
      damage_type_registry
-+}
-+
+ }
+
 +/// Publishes the damage type tag additions with the ids the registry assigned to their members.
 +fn publish_damage_type_tags(
 +    tags: &std::collections::BTreeMap<String, Vec<String>>,
@@ -72,59 +70,11 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +        })
 +        .collect();
 +    pumpkin_data::damage_type_tags::replace(resolved);
- }
-
++}
++
  struct PackContentAccumulators<'a> {
-diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
---- a/crates/pumpkin-data/src/dynamic_tag.rs
-+++ b/crates/pumpkin-data/src/dynamic_tag.rs
-@@ -166,6 +166,10 @@
-         && let Some(tag) = crate::biome_tags::get(tag)
-     {
-         return Some(tag.ids.contains(&id));
-+    }
-+    #[cfg(feature = "damage")]
-+    if registry == RegistryKey::DamageType {
-+        return crate::damage_type_tags::contains(tag, id);
-     }
-     with_ids(registry, tag, |ids| ids.binary_search(&id).is_ok())
- }
-diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
---- a/crates/pumpkin-data/src/lib.rs
-+++ b/crates/pumpkin-data/src/lib.rs
-@@ -291,6 +291,9 @@
-
- #[cfg(feature = "tag")]
- pub mod biome_tags;
-+
-+#[cfg(all(feature = "tag", feature = "damage"))]
-+pub mod damage_type_tags;
-
- #[cfg(feature = "tag")]
- pub mod tag {
-diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
---- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
-+++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
-@@ -83,6 +83,19 @@
-                 return Ok(());
-             }
-
-+            // Damage type tags that datapack damage types joined, with their registry ids.
-+            if registry_key == RegistryKey::DamageType
-+                && *version == pumpkin_data::packet::CURRENT_MC_VERSION
-+                && let Some(tags) = pumpkin_data::damage_type_tags::all()
-+            {
-+                p.write_var_int(&VarInt(tags.len() as i32))?;
-+                for (name, ids) in tags.iter() {
-+                    p.write_string_bounded(name, u16::MAX as usize)?;
-+                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-+                }
-+                return Ok(());
-+            }
-+
-             let Some(values) = get_registry_key_tags(*version, registry_key) else {
-                 // no tags defined for that registry key in this version
-                 // write an empty list and continue
+     recipes: &'a mut Vec<DynamicRecipe>,
+     functions: &'a mut HashMap<String, Vec<String>>,
 diff --git a/crates/pumpkin-data/src/damage_type_tags.rs b/crates/pumpkin-data/src/damage_type_tags.rs
 new file mode 100644
 --- /dev/null
@@ -214,3 +164,53 @@ new file mode 100644
 +        assert_eq!(contains("minecraft:no_knockback", 51), None);
 +    }
 +}
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -167,6 +167,10 @@ pub fn contains_id(registry: RegistryKey, tag: &str, id: u16) -> Option<bool> {
+     {
+         return Some(tag.ids.contains(&id));
+     }
++    #[cfg(feature = "damage")]
++    if registry == RegistryKey::DamageType {
++        return crate::damage_type_tags::contains(tag, id);
++    }
+     with_ids(registry, tag, |ids| ids.binary_search(&id).is_ok())
+ }
+
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -290,6 +290,9 @@ mod generated_tag;
+ #[cfg(feature = "tag")]
+ pub mod biome_tags;
+
++#[cfg(all(feature = "tag", feature = "damage"))]
++pub mod damage_type_tags;
++
+ #[cfg(feature = "tag")]
+ pub mod tag {
+     pub use super::generated_tag::*;
+diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+@@ -83,6 +83,19 @@ impl ClientPacket for CUpdateTags<'_> {
+                 return Ok(());
+             }
+
++            // Damage type tags that datapack damage types joined, with their registry ids.
++            if registry_key == RegistryKey::DamageType
++                && *version == pumpkin_data::packet::CURRENT_MC_VERSION
++                && let Some(tags) = pumpkin_data::damage_type_tags::all()
++            {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, ids) in tags.iter() {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             let Some(values) = get_registry_key_tags(*version, registry_key) else {
+                 // no tags defined for that registry key in this version
+                 // write an empty list and continue

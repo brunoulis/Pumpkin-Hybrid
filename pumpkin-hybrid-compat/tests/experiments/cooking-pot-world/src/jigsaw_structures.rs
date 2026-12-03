@@ -4,7 +4,7 @@ use pumpkin_data::{
     biome_registry,
     structure_registry::{self, Registration},
     structures::{
-        BoundingBoxType, GenerationStep, HeightProvider, SpawnEntry, SpawnOverride, Structure,
+        BoundingBoxType, GenerationStep, HeightProvider, SpawnOverride, Structure,
         StructureKeys, StructureType, TerrainAdaptation, TrapezoidHeightProvider,
         UniformHeightProvider,
     },
@@ -297,10 +297,26 @@ fn spawn_overrides_of(
         pumpkin_hybrid_compat::worldgen::jigsaw_structure::SpawnOverride,
     >,
 ) -> &'static [SpawnOverride] {
+    use pumpkin_data::entity::MobCategory;
     overrides
         .into_iter()
+        .filter_map(|(category, spawn_override)| {
+            // `MobCategory.getSerializedName`
+            let category: &'static MobCategory = match category.as_str() {
+                "monster" => &MobCategory::MONSTER,
+                "creature" => &MobCategory::CREATURE,
+                "ambient" => &MobCategory::AMBIENT,
+                "axolotls" => &MobCategory::AXOLOTLS,
+                "underground_water_creature" => &MobCategory::UNDERGROUND_WATER_CREATURE,
+                "water_creature" => &MobCategory::WATER_CREATURE,
+                "water_ambient" => &MobCategory::WATER_AMBIENT,
+                "misc" => &MobCategory::MISC,
+                _ => return None,
+            };
+            Some((category, spawn_override))
+        })
         .map(|(category, spawn_override)| SpawnOverride {
-            category: category.leak(),
+            category,
             bounding_box: match spawn_override.bounding_box {
                 OverrideBox::Piece => BoundingBoxType::Piece,
                 OverrideBox::Full => BoundingBoxType::Full,
@@ -308,11 +324,11 @@ fn spawn_overrides_of(
             spawns: spawn_override
                 .spawns
                 .into_iter()
-                .map(|spawn| SpawnEntry {
-                    min_count: spawn.count.get_min() as u32,
-                    max_count: spawn.count.get_max() as u32,
-                    entity_type: spawn.entity.leak(),
-                    weight: spawn.weight,
+                .map(|spawn| pumpkin_data::biome::Spawner {
+                    min_count: spawn.count.get_min(),
+                    max_count: spawn.count.get_max(),
+                    r#type: spawn.entity.leak(),
+                    weight: spawn.weight as i32,
                 })
                 .collect::<Vec<_>>()
                 .leak(),

@@ -1,8 +1,7 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 2558e7aaf..eec980e18 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -3110,6 +3110,7 @@ dependencies = [
+@@ -3129,6 +3129,7 @@ dependencies = [
  name = "pumpkin-data"
  version = "0.2.2+26.3-26.63"
  dependencies = [
@@ -11,7 +10,6 @@ index 2558e7aaf..eec980e18 100644
   "criterion",
   "flate2",
 diff --git a/crates/pumpkin-command/src/argument_types/block_predicate.rs b/crates/pumpkin-command/src/argument_types/block_predicate.rs
-index af06044d1..ad408d242 100644
 --- a/crates/pumpkin-command/src/argument_types/block_predicate.rs
 +++ b/crates/pumpkin-command/src/argument_types/block_predicate.rs
 @@ -194,10 +194,16 @@ fn parse_tag_predicate_inner(
@@ -43,7 +41,6 @@ index af06044d1..ad408d242 100644
          nbt,
      })
 diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
-index 7122f8fa3..116155b31 100644
 --- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
 +++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
 @@ -49,16 +49,16 @@ impl ResourceOrTag {
@@ -66,31 +63,28 @@ index 7122f8fa3..116155b31 100644
                  .map(|b| b.id)
                  .collect(),
          }
-@@ -87,12 +87,17 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
-             .filter_and_suggest_iter(structures.chain(tag_names(RegistryKey::WorldgenStructure)))
+@@ -88,13 +88,13 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
+             .filter_and_suggest_iter(structures)
              .build()
      } else if *registry == BIOME_REGISTRY {
 -        let biomes = pumpkin_data::biome::Biome::ALL
 -            .iter()
 -            .map(|biome| format!("minecraft:{}", biome.registry_id));
 -        builder
--            .filter_and_suggest_iter(biomes.chain(tag_names(RegistryKey::WorldgenBiome)))
+-            .filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
+-            .filter_and_suggest_iter(biomes)
 -            .build()
 +        let biomes = pumpkin_data::biome_registry::suggestions();
-+        let builder = builder.filter_and_suggest_iter(biomes);
-+        if let Some(tags) = pumpkin_data::biome_tags::all() {
-+            builder
-+                .filter_and_suggest_iter(tags.keys().map(|tag| format!("#{tag}")))
-+                .build()
++        let builder = if let Some(tags) = pumpkin_data::biome_tags::all() {
++            builder.filter_and_suggest_tags(tags.keys().map(String::as_str))
 +        } else {
-+            builder
-+                .filter_and_suggest_iter(tag_names(RegistryKey::WorldgenBiome))
-+                .build()
-+        }
++            builder.filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
++        };
++        builder.filter_and_suggest_iter(biomes).build()
      } else if *registry == POI_REGISTRY {
          // There is no generated POI type registry (yet), so offer the types
          // known from tag data plus the ones the server actually creates.
-@@ -182,8 +187,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument
+@@ -180,8 +180,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument
          match &value {
              ResourceOrTag::Resource(id) => {
                  if self.0 == BIOME_REGISTRY
@@ -101,7 +95,6 @@ index 7122f8fa3..116155b31 100644
                      return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
                          TextComponent::text(id.to_string()),
 diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-command/src/node/dispatcher.rs
-index 42d64905c..778e5262d 100644
 --- a/crates/pumpkin-command/src/node/dispatcher.rs
 +++ b/crates/pumpkin-command/src/node/dispatcher.rs
 @@ -256,7 +256,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
@@ -116,7 +109,6 @@ index 42d64905c..778e5262d 100644
          self.reactivate_plugin_command(&name);
          let main_node_id = self.tree.add_child_to_root(node);
 diff --git a/crates/pumpkin-command/src/node/mod.rs b/crates/pumpkin-command/src/node/mod.rs
-index 825120d43..a803afc81 100644
 --- a/crates/pumpkin-command/src/node/mod.rs
 +++ b/crates/pumpkin-command/src/node/mod.rs
 @@ -187,6 +187,8 @@ pub struct CommandNodeMetadata {
@@ -138,7 +130,6 @@ index 825120d43..a803afc81 100644
  }
 diff --git a/crates/pumpkin-core/src/block/blocks/dynamic.rs b/crates/pumpkin-core/src/block/blocks/dynamic.rs
 new file mode 100644
-index 000000000..1406a23c2
 --- /dev/null
 +++ b/crates/pumpkin-core/src/block/blocks/dynamic.rs
 @@ -0,0 +1,57 @@
@@ -200,7 +191,6 @@ index 000000000..1406a23c2
 +    }
 +}
 diff --git a/crates/pumpkin-core/src/block/blocks/mod.rs b/crates/pumpkin-core/src/block/blocks/mod.rs
-index d4550a98d..a20116343 100644
 --- a/crates/pumpkin-core/src/block/blocks/mod.rs
 +++ b/crates/pumpkin-core/src/block/blocks/mod.rs
 @@ -1,3 +1,6 @@
@@ -211,7 +201,6 @@ index d4550a98d..a20116343 100644
  pub mod end_gateway;
  pub mod end_portal;
 diff --git a/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs b/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
-index 3db4f5c6a..a4ce2ca5f 100644
 --- a/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
 +++ b/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
 @@ -219,20 +219,10 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
@@ -302,7 +291,6 @@ index 3db4f5c6a..a4ce2ca5f 100644
          &self,
          world: &World,
 diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
-index 396603ef9..679d3f2a4 100644
 --- a/crates/pumpkin-core/src/block/entities/mod.rs
 +++ b/crates/pumpkin-core/src/block/entities/mod.rs
 @@ -1,4 +1,7 @@
@@ -450,7 +438,6 @@ index 396603ef9..679d3f2a4 100644
  }
 
 diff --git a/crates/pumpkin-core/src/block/mod.rs b/crates/pumpkin-core/src/block/mod.rs
-index 269b590ad..b097cc861 100644
 --- a/crates/pumpkin-core/src/block/mod.rs
 +++ b/crates/pumpkin-core/src/block/mod.rs
 @@ -1,3 +1,5 @@
@@ -459,7 +446,7 @@ index 269b590ad..b097cc861 100644
  use pumpkin_data::tag::{self, Taggable};
  use pumpkin_data::{Block, BlockId, BlockState};
 
-@@ -512,22 +514,7 @@ pub fn collect_loot(
+@@ -510,22 +512,7 @@ pub fn collect_loot(
      pos: &BlockPos,
      params: &LootContextParameters,
  ) -> Vec<ItemStack> {
@@ -483,7 +470,7 @@ index 269b590ad..b097cc861 100644
      if items.is_empty() {
          return items;
      }
-@@ -558,6 +545,57 @@ pub fn collect_loot(
+@@ -556,6 +543,57 @@ pub fn collect_loot(
      items
  }
 
@@ -542,7 +529,6 @@ index 269b590ad..b097cc861 100644
      world: &Arc<World>,
      block: &Block,
 diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
-index c9db3f8f3..a259c758e 100644
 --- a/crates/pumpkin-core/src/block/registry.rs
 +++ b/crates/pumpkin-core/src/block/registry.rs
 @@ -31,6 +31,7 @@ use crate::block::blocks::decorated_pot::DecoratedPotBlock;
@@ -611,7 +597,7 @@ index c9db3f8f3..a259c758e 100644
              fluids: FxHashMap::default(),
          }
      }
-@@ -874,7 +901,8 @@ impl BlockRegistry {
+@@ -872,7 +899,8 @@ impl BlockRegistry {
          );
 
          if let Some(ref stack) = held_stack
@@ -621,7 +607,7 @@ index c9db3f8f3..a259c758e 100644
          {
              if let Some(block_entity_data) =
                  stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
-@@ -1049,7 +1077,16 @@ impl BlockRegistry {
+@@ -1047,7 +1075,16 @@ impl BlockRegistry {
          server: &Server,
          world: &Arc<World>,
      ) -> BlockActionResult {
@@ -639,7 +625,7 @@ index c9db3f8f3..a259c758e 100644
          if let Some(pumpkin_block) = pumpkin_block {
              return pumpkin_block.normal_use(NormalUseArgs {
                  server,
-@@ -1262,12 +1299,21 @@ impl BlockRegistry {
+@@ -1260,12 +1297,21 @@ impl BlockRegistry {
          notify: bool,
      ) {
          let state = world.get_block_state(position);
@@ -665,7 +651,7 @@ index c9db3f8f3..a259c758e 100644
          }
 
          let pumpkin_block = self.get_pumpkin_block(block.id);
-@@ -1501,6 +1547,9 @@ impl BlockRegistry {
+@@ -1500,6 +1546,9 @@ impl BlockRegistry {
      #[inline]
      #[must_use]
      pub fn get_pumpkin_block(&self, block: BlockId) -> Option<&Arc<dyn BlockBehaviour>> {
@@ -676,7 +662,6 @@ index c9db3f8f3..a259c758e 100644
          if idx == NO_BEHAVIOUR {
              None
 diff --git a/crates/pumpkin-core/src/command/argument_types/resource_key.rs b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
-index 0f5d711e2..0e7c311de 100644
 --- a/crates/pumpkin-core/src/command/argument_types/resource_key.rs
 +++ b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
 @@ -63,9 +63,7 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
@@ -710,7 +695,6 @@ index 0f5d711e2..0e7c311de 100644
 
      /// Returns a [`CommandContext`]'s parsed resource key argument in the form of a [`ResourceKey`].
 diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
-index 609c3aca5..866121de4 100644
 --- a/crates/pumpkin-core/src/command/commands/locate.rs
 +++ b/crates/pumpkin-core/src/command/commands/locate.rs
 @@ -1,7 +1,7 @@
@@ -830,7 +814,6 @@ index 609c3aca5..866121de4 100644
 
      /// Set names are not structure ids and must no longer be accepted.
 diff --git a/crates/pumpkin-core/src/command/commands/schedule.rs b/crates/pumpkin-core/src/command/commands/schedule.rs
-index 3eb628181..af9ecd91b 100644
 --- a/crates/pumpkin-core/src/command/commands/schedule.rs
 +++ b/crates/pumpkin-core/src/command/commands/schedule.rs
 @@ -6,8 +6,6 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
@@ -871,7 +854,6 @@ index 3eb628181..af9ecd91b 100644
                  ),
 diff --git a/crates/pumpkin-core/src/data/datapack/item_tag_loader.rs b/crates/pumpkin-core/src/data/datapack/item_tag_loader.rs
 new file mode 100644
-index 000000000..116b27dc8
 --- /dev/null
 +++ b/crates/pumpkin-core/src/data/datapack/item_tag_loader.rs
 @@ -0,0 +1,109 @@
@@ -985,10 +967,9 @@ index 000000000..116b27dc8
 +    }
 +}
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
-index a02eb8fd7..52ee1c35e 100644
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -5,6 +5,7 @@ pub mod dynamic_registry_loader;
+@@ -6,6 +6,7 @@ pub mod dynamic_registry_loader;
  pub mod dynamic_registry_manager;
  pub mod function_loader;
  pub mod item_modifier_loader;
@@ -996,15 +977,7 @@ index a02eb8fd7..52ee1c35e 100644
  pub mod loot_table_loader;
  pub mod predicate_loader;
  pub mod recipe_loader;
-@@ -14,6 +15,7 @@ pub mod tag_loader;
- pub mod test_loader;
- pub mod trade_loader;
-
-+use std::cell::Cell;
- use std::collections::HashMap;
- use std::fs;
- use std::path::{Path, PathBuf};
-@@ -77,7 +79,27 @@ pub enum DatapackEnablePosition {
+@@ -86,7 +87,15 @@ pub enum DatapackEnablePosition {
      After(String),
  }
 
@@ -1015,24 +988,12 @@ index a02eb8fd7..52ee1c35e 100644
 +    pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
 +}
 +
-+thread_local! {
-+    static FUNCTION_DEPTH: Cell<u16> = const { Cell::new(0) };
-+}
-+
-+struct FunctionCall;
-+
-+impl Drop for FunctionCall {
-+    fn drop(&mut self) {
-+        FUNCTION_DEPTH.with(|depth| depth.set(depth.get() - 1));
-+    }
-+}
-+
  pub struct DatapackManager {
 +    builtin: BuiltinDatapack,
      loaded_packs: RwLock<Vec<LoadedDatapack>>,
      functions: RwLock<HashMap<String, Arc<[String]>>>,
      function_tags: RwLock<HashMap<String, Vec<String>>>,
-@@ -114,7 +136,13 @@ impl Default for DatapackManager {
+@@ -221,7 +230,13 @@ impl Default for DatapackManager {
  impl DatapackManager {
      #[must_use]
      pub fn new() -> Self {
@@ -1046,10 +1007,10 @@ index a02eb8fd7..52ee1c35e 100644
              loaded_packs: RwLock::new(Vec::new()),
              functions: RwLock::new(HashMap::new()),
              function_tags: RwLock::new(HashMap::new()),
-@@ -150,12 +178,13 @@ impl DatapackManager {
-         let mut loaded_packs_vec = Vec::new();
-         let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
-         let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
+@@ -271,12 +286,13 @@ impl DatapackManager {
+         if function_count > 0 {
+             info!("Loaded {function_count} function(s)");
+         }
 -        let mut all_function_tags: HashMap<String, Vec<String>> = HashMap::new();
 +        let mut all_function_tags = self.builtin.function_tags.clone();
 +        let mut all_item_tags: HashMap<String, Vec<String>> = HashMap::new();
@@ -1062,7 +1023,7 @@ index a02eb8fd7..52ee1c35e 100644
 
          // Embedded test instances are compile-time constants and always load,
          // so on-disk packs can override them by id.
-@@ -190,6 +219,7 @@ impl DatapackManager {
+@@ -319,6 +335,7 @@ impl DatapackManager {
              recipes: &mut all_recipes,
              functions: &mut all_functions,
              function_tags: &mut all_function_tags,
@@ -1070,7 +1031,7 @@ index a02eb8fd7..52ee1c35e 100644
              test_instances: &mut all_test_instances,
              damage_types: &mut all_damage_type_defs,
              context_int_providers: &mut all_context_int_providers,
-@@ -220,15 +250,20 @@ impl DatapackManager {
+@@ -348,15 +365,20 @@ impl DatapackManager {
              .loaded_packs
              .write()
              .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_packs_vec;
@@ -1093,21 +1054,7 @@ index a02eb8fd7..52ee1c35e 100644
          *self
              .test_instances
              .write()
-@@ -1040,6 +1075,13 @@ impl DatapackManager {
-         name: &str,
-         mut visit: impl FnMut(&str),
-     ) -> Result<usize, String> {
-+        let _call = FUNCTION_DEPTH.with(|depth| {
-+            if depth.get() == 64 {
-+                return Err(format!("Function call depth exceeded at {name}"));
-+            }
-+            depth.set(depth.get() + 1);
-+            Ok(FunctionCall)
-+        })?;
-         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
-             let tags = self
-                 .function_tags
-@@ -1515,6 +1557,7 @@ struct PackContentAccumulators<'a> {
+@@ -1883,6 +1905,7 @@ struct PackContentAccumulators<'a> {
      recipes: &'a mut Vec<DynamicRecipe>,
      functions: &'a mut HashMap<String, Vec<String>>,
      function_tags: &'a mut HashMap<String, Vec<String>>,
@@ -1115,7 +1062,7 @@ index a02eb8fd7..52ee1c35e 100644
      test_instances: &'a mut TestInstanceRegistry,
      damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
      context_int_providers: &'a mut ContextProviderRegistry,
-@@ -1766,6 +1809,7 @@ fn load_pack_contents(
+@@ -2093,6 +2116,7 @@ fn load_pack_contents(
                      acc.function_tags,
                  );
                  counts.tags += tag_loader::load_tags_from_dir(&namespace, &tags_dir, acc.tags);
@@ -1123,8 +1070,15 @@ index a02eb8fd7..52ee1c35e 100644
              }
              // Load game test instances
              let test_instance_dir = ns_path.join("test_instance");
+@@ -3459,6 +3483,7 @@ mod tests {
+             item_modifiers: &mut item_modifiers,
+             slot_sources: &mut slot_sources,
+             tags: &mut tags,
++            item_tags: &mut std::collections::HashMap::new(),
+         };
+
+         let counts = super::load_pack_contents(&datapack_path, &mut acc);
 diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
-index 431f22529..58984a555 100644
 --- a/crates/pumpkin-core/src/entity/experience_orb.rs
 +++ b/crates/pumpkin-core/src/entity/experience_orb.rs
 @@ -30,6 +30,14 @@ pub struct ExperienceOrbEntity {
@@ -1304,7 +1258,6 @@ index 431f22529..58984a555 100644
 
      fn get_entity(&self) -> &Entity {
 diff --git a/crates/pumpkin-core/src/entity/mob/enderman.rs b/crates/pumpkin-core/src/entity/mob/enderman.rs
-index a9ae6cc12..11c809e1d 100644
 --- a/crates/pumpkin-core/src/entity/mob/enderman.rs
 +++ b/crates/pumpkin-core/src/entity/mob/enderman.rs
 @@ -63,8 +63,9 @@ const STARE_CONE_SIZE: f64 = 0.025;
@@ -1320,7 +1273,6 @@ index a9ae6cc12..11c809e1d 100644
 
  const ENDERMAN_HUNTS: &[Hunt] = &[Hunt::new(
 diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
-index c319b57dd..6e14d7a22 100644
 --- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
 +++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
 @@ -556,7 +556,7 @@ impl VillagerEntity {
@@ -1342,10 +1294,9 @@ index c319b57dd..6e14d7a22 100644
              100,
              &generator,
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
-index 0bfdd8287..e6f1ad20e 100644
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -590,6 +590,24 @@ pub enum SpamType {
+@@ -593,6 +593,24 @@ pub enum SpamType {
  /// Center chunk and levels of the view and simulation tickets a player holds.
  pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
 
@@ -1370,7 +1321,7 @@ index 0bfdd8287..e6f1ad20e 100644
  #[repr(C)]
  pub struct Player {
      /// The underlying living entity object that represents the player.
-@@ -708,8 +726,11 @@ pub struct Player {
+@@ -713,8 +731,11 @@ pub struct Player {
      pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
      pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
      pub chunk_send_epoch: AtomicU32,
@@ -1382,7 +1333,7 @@ index 0bfdd8287..e6f1ad20e 100644
      pub chat_session: Arc<Mutex<ChatSession>>,
      pub signature_cache: Mutex<MessageCache>,
      pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
-@@ -1049,6 +1070,7 @@ impl Player {
+@@ -1056,6 +1077,7 @@ impl Player {
              chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
              held_chunk_tickets: Mutex::new(None),
              chunk_send_epoch: AtomicU32::new(0),
@@ -1390,7 +1341,7 @@ index 0bfdd8287..e6f1ad20e 100644
              last_sent_xp: AtomicI32::new(-1),
              last_sent_health: AtomicI32::new(-1),
              last_sent_food: AtomicU8::new(0),
-@@ -1056,6 +1078,7 @@ impl Player {
+@@ -1063,6 +1085,7 @@ impl Player {
              subscribed_debug_sample: AtomicBool::new(false),
              has_played_before: AtomicBool::new(false),
              root_vehicle_uuid: AtomicCell::new(None),
@@ -1398,7 +1349,7 @@ index 0bfdd8287..e6f1ad20e 100644
              chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
              signature_cache: Mutex::new(MessageCache::default()),
              player_screen_handler: player_screen_handler.clone(),
-@@ -1538,6 +1561,24 @@ impl Player {
+@@ -1595,6 +1618,24 @@ impl Player {
          crate::world::chunker::update_position(self);
      }
 
@@ -1423,7 +1374,7 @@ index 0bfdd8287..e6f1ad20e 100644
      pub fn change_world_chunks(
          &self,
          old_level: &Arc<pumpkin_world::level::Level>,
-@@ -3302,20 +3343,26 @@ impl Player {
+@@ -3563,25 +3604,31 @@ impl Player {
              }
          }
 
@@ -1433,33 +1384,37 @@ index 0bfdd8287..e6f1ad20e 100644
          let version = match self.client.as_ref() {
              ClientPlatform::Java(java_client) => java_client.version.load(),
              ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
+             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
          };
 
 -        let view_distance = self.watched_section.load().view_distance;
--        let prepared_batch = self.chunk_sender.try_lock().ok().and_then(|mut sender| {
--            sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
--        });
--
+         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+             None
+         } else {
+-            self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+-                sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+-            })
++            (|| {
++                let _world = self.try_world_chunk_access()?;
++                let mut sender = self.chunk_sender.try_lock().ok()?;
++                let world = self.world();
++                let batch = sender.prepare_batch(
++                    &world.level,
++                    self.get_entity().chunk_pos.load(),
++                    self.watched_section.load().view_distance,
++                    self.chunk_send_epoch.load(Ordering::Relaxed),
++                    version,
++                )?;
++                Some((world, batch))
++            })()
+         };
+
 -        if let Some(batch) = prepared_batch {
-+        let prepared_batch = (|| {
-+            let _world = self.try_world_chunk_access()?;
-+            let mut sender = self.chunk_sender.try_lock().ok()?;
-+            let world = self.world();
-+            let batch = sender.prepare_batch(
-+                &world.level,
-+                self.get_entity().chunk_pos.load(),
-+                self.watched_section.load().view_distance,
-+                self.chunk_send_epoch.load(Ordering::Relaxed),
-+                version,
-+            )?;
-+            Some((world, batch))
-+        })();
-+
 +        if let Some((world, batch)) = prepared_batch {
              match self.client.as_ref() {
                  ClientPlatform::Java(_) => {
                      let mut batch = batch;
-@@ -3329,22 +3376,27 @@ impl Player {
+@@ -3595,22 +3642,27 @@ impl Player {
                          &batch,
                          &world.encoded_chunk_cache,
                      );
@@ -1500,7 +1455,7 @@ index 0bfdd8287..e6f1ad20e 100644
                      if !chunks.is_empty() {
                          let bedrock = bedrock.clone();
                          let world = world.clone();
-@@ -3985,6 +4037,20 @@ impl Player {
+@@ -4261,6 +4313,20 @@ impl Player {
              .unwrap_or_else(|| self.entity_id())
      }
 
@@ -1521,7 +1476,7 @@ index 0bfdd8287..e6f1ad20e 100644
      pub fn world(&self) -> Arc<World> {
          self.living_entity.entity.world.load_full()
      }
-@@ -4873,6 +4939,12 @@ impl Player {
+@@ -5151,6 +5217,12 @@ impl Player {
                  let yaw = event.yaw;
                  let pitch = event.pitch;
                  let new_world = event.new_world;
@@ -1534,15 +1489,15 @@ index 0bfdd8287..e6f1ad20e 100644
 
                  self.reset_mining();
                  self.set_client_loaded(false);
-@@ -4971,6 +5043,7 @@ impl Player {
+@@ -5251,6 +5323,7 @@ impl Player {
                  new_world.send_center_chunk(&player).await;
 
                  player.request_teleport(position, yaw, pitch);
 +                drop(transition);
 
-                 let mut changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
+                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                      player: player.clone(),
-@@ -6693,9 +6766,24 @@ impl Player {
+@@ -6993,9 +7066,24 @@ impl Player {
          self.set_experience(new_level, progress, new_points);
      }
 
@@ -1569,7 +1524,7 @@ index 0bfdd8287..e6f1ad20e 100644
          }
 
          let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
-@@ -6719,19 +6807,18 @@ impl Player {
+@@ -7019,19 +7107,18 @@ impl Player {
          }
 
          if candidates.is_empty() {
@@ -1593,9 +1548,9 @@ index 0bfdd8287..e6f1ad20e 100644
          if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
              && let Some(server) = self.world().server.upgrade()
          {
-@@ -6745,15 +6832,13 @@ impl Player {
+@@ -7045,15 +7132,13 @@ impl Player {
                  };
-             server.plugin_manager.fire_blocking(&server, &mut event);
+             event = server.plugin_manager.fire_blocking(&server, event);
              if event.cancelled {
 -                return xp;
 +                return MendingStep::Cancelled;
@@ -1610,7 +1565,7 @@ index 0bfdd8287..e6f1ad20e 100644
          self.try_send_slot_set_packet(&CSetPlayerInventory::new(
              (slot_index as i32).into(),
              &ItemStackSerializer::from(updated_stack.clone()),
-@@ -6763,7 +6848,7 @@ impl Player {
+@@ -7063,7 +7148,7 @@ impl Player {
          self.living_entity
              .send_equipment_changes(&[(equipment_slot, updated_stack)]);
 
@@ -1619,7 +1574,7 @@ index 0bfdd8287..e6f1ad20e 100644
      }
 
      pub fn increment_screen_handler_sync_id(&self) {
-@@ -6903,6 +6988,37 @@ impl Player {
+@@ -7201,6 +7286,37 @@ impl Player {
          &self,
          screen_handler_factory: &dyn ScreenHandlerFactory,
          block_pos: Option<BlockPos>,
@@ -1657,7 +1612,7 @@ index 0bfdd8287..e6f1ad20e 100644
      ) -> Option<u8> {
          let custom_name = block_pos
              .and_then(|pos| self.world().get_block_entity(&pos))
-@@ -6964,22 +7080,7 @@ impl Player {
+@@ -7262,22 +7378,7 @@ impl Player {
                  .lock()
                  .unwrap_or_else(std::sync::PoisonError::into_inner);
              let sync_id = screen_handler_temp.sync_id();
@@ -1681,7 +1636,7 @@ index 0bfdd8287..e6f1ad20e 100644
 
              drop(screen_handler_temp);
              self.on_screen_handler_opened(&screen_handler);
-@@ -8278,6 +8379,14 @@ impl EntityBase for Player {
+@@ -8572,6 +8673,14 @@ impl EntityBase for Player {
      fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
          self.write_shoulders(nbt);
          nbt.put_int("DataVersion", DATA_VERSION);
@@ -1696,7 +1651,7 @@ index 0bfdd8287..e6f1ad20e 100644
          self.inventory.write_nbt(nbt);
          self.ender_chest_inventory.write_nbt(nbt);
 
-@@ -8397,6 +8506,13 @@ impl EntityBase for Player {
+@@ -8694,6 +8803,13 @@ impl EntityBase for Player {
      #[expect(clippy::too_many_lines)]
      fn read_custom_nbt(&self, nbt: &NbtCompound) {
          self.read_shoulders(nbt);
@@ -1711,10 +1666,9 @@ index 0bfdd8287..e6f1ad20e 100644
          self.ender_chest_inventory.read_nbt_non_mut(nbt);
          self.living_entity
 diff --git a/crates/pumpkin-core/src/entity/player/client_move.rs b/crates/pumpkin-core/src/entity/player/client_move.rs
-index 3bb318beb..782c99763 100644
 --- a/crates/pumpkin-core/src/entity/player/client_move.rs
 +++ b/crates/pumpkin-core/src/entity/player/client_move.rs
-@@ -214,6 +214,7 @@ impl Player {
+@@ -218,6 +218,7 @@ impl Player {
              return ClientMoveOutcome::Ignored;
          }
 
@@ -1722,7 +1676,7 @@ index 3bb318beb..782c99763 100644
          let entity = self.get_entity();
          let last_pos = entity.pos.load();
          let mut target = requested.position.map(|pos| {
-@@ -271,9 +272,16 @@ impl Player {
+@@ -275,9 +276,16 @@ impl Player {
              }
          }
 
@@ -1740,7 +1694,6 @@ index 3bb318beb..782c99763 100644
          let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
          let distance = last_pos.squared_distance_to_vec(&pos).sqrt();
 diff --git a/crates/pumpkin-core/src/entity/projectile/splash_potion.rs b/crates/pumpkin-core/src/entity/projectile/splash_potion.rs
-index e5410b1e2..97001bd50 100644
 --- a/crates/pumpkin-core/src/entity/projectile/splash_potion.rs
 +++ b/crates/pumpkin-core/src/entity/projectile/splash_potion.rs
 @@ -72,7 +72,7 @@ fn is_water_potion(stack: &ItemStack) -> bool {
@@ -1753,10 +1706,9 @@ index e5410b1e2..97001bd50 100644
          .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
          .and_then(|contents| contents.potion_id)
 diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
-index 51bbab2bb..47605e52c 100644
 --- a/crates/pumpkin-core/src/entity/type.rs
 +++ b/crates/pumpkin-core/src/entity/type.rs
-@@ -277,7 +277,9 @@ pub fn from_type(
+@@ -285,7 +285,9 @@ pub fn from_type(
          id if id == EntityType::FALLING_BLOCK.id => {
              Arc::new(FallingEntity::new(entity, Block::SAND.default_state.id))
          }
@@ -1768,10 +1720,9 @@ index 51bbab2bb..47605e52c 100644
              entity,
              TNTEntity::DEFAULT_POWER,
 diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
-index 3baeab045..61e5ac161 100644
 --- a/crates/pumpkin-core/src/lib.rs
 +++ b/crates/pumpkin-core/src/lib.rs
-@@ -327,12 +327,34 @@ impl PumpkinServer {
+@@ -329,12 +329,34 @@ impl PumpkinServer {
          plugin_loaders: Vec<Arc<dyn PluginLoader>>,
          standalone: bool,
      ) -> Result<Self, ServerSetupError> {
@@ -1807,8 +1758,8 @@ index 3baeab045..61e5ac161 100644
          )
          .await?;
 
-@@ -545,6 +567,10 @@ impl PumpkinServer {
-             .fire(&self.server, &mut ServerLoadEvent::new(LoadType::Startup))
+@@ -547,6 +569,10 @@ impl PumpkinServer {
+             .fire(&self.server, ServerLoadEvent::new(LoadType::Startup))
              .await;
 
 +        // Close registration before players can connect.
@@ -1819,7 +1770,6 @@ index 3baeab045..61e5ac161 100644
          self.server.start_update_checker();
          self.server.management_hub.broadcast_server_started();
 diff --git a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
-index 96d2c704a..f00ed9828 100644
 --- a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
 +++ b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
 @@ -191,14 +191,11 @@ pub fn write_chunk_data(
@@ -1843,7 +1793,6 @@ index 96d2c704a..f00ed9828 100644
          let mut client_nbt = nbt.clone();
          client_nbt.child_tags.remove("id");
 diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
-index 8853b582d..6abe3f62a 100644
 --- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
 +++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
 @@ -1,13 +1,62 @@
@@ -1931,7 +1880,6 @@ index 8853b582d..6abe3f62a 100644
      }
  }
 diff --git a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
-index d161e57ae..83092d4fe 100644
 --- a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
 +++ b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
 @@ -17,6 +17,15 @@ impl PendingConnection {
@@ -1951,7 +1899,6 @@ index d161e57ae..83092d4fe 100644
 
          if server.advanced_config.server_links.enabled {
 diff --git a/crates/pumpkin-core/src/net/java/mod.rs b/crates/pumpkin-core/src/net/java/mod.rs
-index f79b23fab..01f2430bb 100644
 --- a/crates/pumpkin-core/src/net/java/mod.rs
 +++ b/crates/pumpkin-core/src/net/java/mod.rs
 @@ -1,3 +1,12 @@
@@ -1968,7 +1915,6 @@ index f79b23fab..01f2430bb 100644
  use pumpkin_world::level::SyncChunk;
  use std::net::SocketAddr;
 diff --git a/crates/pumpkin-core/src/net/java/pending.rs b/crates/pumpkin-core/src/net/java/pending.rs
-index 5a2a82400..3a5057b39 100644
 --- a/crates/pumpkin-core/src/net/java/pending.rs
 +++ b/crates/pumpkin-core/src/net/java/pending.rs
 @@ -58,6 +58,14 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
@@ -2046,46 +1992,10 @@ index 5a2a82400..3a5057b39 100644
          if plugin_message.channel.starts_with(BRAND_CHANNEL_PREFIX) {
              debug!("Got a client brand");
              let mut brand_slice = plugin_message.data;
-diff --git a/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs b/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
-index 0b9e19f32..ab5b4f961 100644
---- a/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
-+++ b/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
-@@ -5,7 +5,7 @@ impl JavaClient {
-     pub fn handle_confirm_teleport(&self, player: &Player, confirm_teleport: &SConfirmTeleport) {
-         enum TeleportResult {
-             Success,
--            WrongId,
-+            StaleId,
-             NotTeleporting,
-         }
-
-@@ -22,7 +22,7 @@ impl JavaClient {
-                     *awaiting_teleport = None;
-                     TeleportResult::Success
-                 } else {
--                    TeleportResult::WrongId
-+                    TeleportResult::StaleId
-                 }
-             } else {
-                 TeleportResult::NotTeleporting
-@@ -31,9 +31,9 @@ impl JavaClient {
-
-         match result {
-             TeleportResult::Success => {}
--            TeleportResult::WrongId => {
--                self.try_kick(&TextComponent::text("Wrong teleport id"));
--            }
-+            // A newer teleport supersedes an older request. Java 26.3 ignores
-+            // the old acknowledgement while it waits for the current one.
-+            TeleportResult::StaleId => {}
-             TeleportResult::NotTeleporting => {
-                 self.try_kick(&TextComponent::text(
-                     "Send Teleport confirm, but we did not teleport",
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
-index 82dc1fb5a..3fda87448 100644
 --- a/crates/pumpkin-core/src/server/mod.rs
 +++ b/crates/pumpkin-core/src/server/mod.rs
-@@ -22,7 +22,7 @@ use arc_swap::ArcSwap;
+@@ -24,7 +24,7 @@ use arc_swap::ArcSwap;
  use connection_cache::{CachedBranding, CachedStatus};
  use key_store::KeyStore;
  use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -2093,8 +2003,8 @@ index 82dc1fb5a..3fda87448 100644
 +use pumpkin_data::{dimension::Dimension, registry::RegistryEntryData};
  use pumpkin_util::permission::PermissionManager;
  use pumpkin_util::text::color::NamedColor;
- use pumpkin_world::dimension::into_level;
-@@ -68,6 +68,14 @@ pub use recipe::RecipeManager;
+ use pumpkin_world::generation::generator::GeneratorInit;
+@@ -79,6 +79,14 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
  use crate::data::advancement_data::AdvancementManager;
 
@@ -2109,7 +2019,7 @@ index 82dc1fb5a..3fda87448 100644
  /// Represents a Minecraft server instance.
  #[repr(C)]
  pub struct Server {
-@@ -104,6 +112,7 @@ pub struct Server {
+@@ -115,6 +123,7 @@ pub struct Server {
      pub worlds: ArcSwap<Vec<Arc<World>>>,
      /// All the dimensions that exist on the server.
      pub dimensions: Vec<Dimension>,
@@ -2117,7 +2027,7 @@ index 82dc1fb5a..3fda87448 100644
      /// Assigns unique IDs to containers.
      container_id: AtomicU32,
      pub recipe_manager: Arc<recipe::RecipeManager>,
-@@ -171,8 +180,13 @@ pub struct Server {
+@@ -186,8 +195,13 @@ pub struct Server {
      world_info_writer: Arc<dyn WorldInfoWriter>,
  }
 
@@ -2132,7 +2042,7 @@ index 82dc1fb5a..3fda87448 100644
      pub async fn new(
          basic_config: BasicConfiguration,
          advanced_config: AdvancedConfiguration,
-@@ -180,6 +194,30 @@ impl Server {
+@@ -195,6 +209,30 @@ impl Server {
          vanilla_data: VanillaData,
          plugin_loaders: Vec<Arc<dyn PluginLoader>>,
      ) -> Result<Arc<Self>, WorldInfoError> {
@@ -2163,16 +2073,16 @@ index 82dc1fb5a..3fda87448 100644
          let permission_manager = Arc::new(PermissionManager::new());
          // First register the default commands. After that, plugins can put in their own.
          let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
-@@ -195,7 +233,7 @@ impl Server {
+@@ -210,7 +248,7 @@ impl Server {
 
          let block_registry = super::block::registry::default_registry();
 
 -        let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
 +        let mut level_info = match AnvilLevelInfo.read_world_info(&world_path) {
-             Ok(level_info) => {
+             Ok(mut level_info) => {
+                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                  let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
-                 if dat_path.exists() {
-@@ -245,7 +283,6 @@ impl Server {
+@@ -266,7 +304,6 @@ impl Server {
              }
          };
 
@@ -2180,7 +2090,7 @@ index 82dc1fb5a..3fda87448 100644
          if basic_config.hardcore {
              level_info.difficulty = Difficulty::Hard;
              level_info.difficulty_locked = true;
-@@ -254,6 +291,14 @@ impl Server {
+@@ -275,6 +312,14 @@ impl Server {
              }
          }
 
@@ -2195,7 +2105,7 @@ index 82dc1fb5a..3fda87448 100644
          let seed = level_info.world_gen_settings.seed;
          let level_info = Arc::new(ArcSwap::new(Arc::new(level_info)));
 
-@@ -280,7 +325,7 @@ impl Server {
+@@ -301,7 +346,7 @@ impl Server {
 
          let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -2204,7 +2114,7 @@ index 82dc1fb5a..3fda87448 100644
              let mut dimensions = vec![Dimension::OVERWORLD];
              if basic_config.allow_nether {
                  dimensions.push(Dimension::THE_NETHER);
-@@ -290,6 +335,20 @@ impl Server {
+@@ -311,6 +356,20 @@ impl Server {
              }
              dimensions
          };
@@ -2225,12 +2135,14 @@ index 82dc1fb5a..3fda87448 100644
          info!(
              "Enabled dimensions: {:?}",
              dimensions
-@@ -334,11 +393,12 @@ impl Server {
+@@ -355,13 +414,14 @@ impl Server {
              permission_manager,
              container_id: 0.into(),
              recipe_manager: Arc::new(recipe::RecipeManager::new()),
 -            datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
 +            datapack_manager: Arc::new(datapacks),
+             game_test_state: server_test_manager::GameTestServerState::default(),
+             game_test_driver: server_test_manager::GameTestDriver::default(),
              enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
              map_id: level_info.load().map_id.into(),
              worlds: ArcSwap::from_pointee(vec![]),
@@ -2239,26 +2151,24 @@ index 82dc1fb5a..3fda87448 100644
              command_dispatcher,
              block_registry: block_registry.clone(),
              item_registry: super::item::items::default_registry(),
-@@ -447,7 +507,17 @@ impl Server {
-                     .to_pretty_console()
-             );
-             let config = Arc::new(server.advanced_config.world.clone());
--            let level = into_level(dim.clone(), &config, world_path.clone(), seed);
-+            let level = if !generator_overrides.contains(&dim.minecraft_name) {
-+                into_level(dim.clone(), &config, world_path.clone(), seed)
+@@ -488,9 +548,13 @@ impl Server {
+             let dim = server
+                 .datapack_manager
+                 .with_dimension_type_attributes(dim.clone());
+-            let generator = dimensions
+-                .get(dim.minecraft_name)
+-                .map(|definition| &definition.generator);
++            // Host generator overrides win over datapack dimension definitions.
++            let generator = if generator_overrides.contains(&dim.minecraft_name) {
++                level_data.world_gen_settings.dimensions.get(dim.minecraft_name)
 +            } else {
-+                pumpkin_world::level::Level::from_root_folder_with_settings(
-+                    &config,
-+                    world_path.clone(),
-+                    seed,
-+                    dim.clone(),
-+                    Some(&server.level_info.load().world_gen_settings),
-+                )
-+            };
-             let world = Arc::new(World::load(
-                 level.clone(),
-                 server.level_info.clone(),
-@@ -703,11 +773,17 @@ impl Server {
++                dimensions.get(dim.minecraft_name)
++            }
++            .map(|definition| &definition.generator);
+             let level = Level::from_root_folder_with_generator(
+                 &config,
+                 world_path.clone(),
+@@ -748,11 +812,17 @@ impl Server {
          let Some(dimension_key) = data.get_string("Dimension") else {
              return Some((first_world, Some(data)));
          };
@@ -2282,10 +2192,9 @@ index 82dc1fb5a..3fda87448 100644
 
      pub fn add_player(
 diff --git a/crates/pumpkin-core/src/world/chunker.rs b/crates/pumpkin-core/src/world/chunker.rs
-index 5df09204c..723289a2e 100644
 --- a/crates/pumpkin-core/src/world/chunker.rs
 +++ b/crates/pumpkin-core/src/world/chunker.rs
-@@ -39,8 +39,15 @@ pub fn is_within_chebyshev_distance(
+@@ -40,8 +40,15 @@ pub fn is_within_chebyshev_distance(
      (target.x - center.x).abs().max((target.y - center.y).abs()) <= distance
  }
 
@@ -2299,14 +2208,13 @@ index 5df09204c..723289a2e 100644
 +
 +#[allow(clippy::too_many_lines)]
 +pub(super) fn update_position_for_world_change(player: &Arc<Player>) {
-     let entity = &player.get_entity();
-     let new_chunk_center = entity.chunk_pos.load();
-     let old_cylindrical = player.watched_section.load();
+     if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+         return;
+     }
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
-index a3602fecb..836f5d406 100644
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -248,6 +248,7 @@ pub struct World {
+@@ -299,6 +299,7 @@ pub struct World {
      pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
      pub(crate) entity_index: Arc<EntityIndex>,
      island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -2314,7 +2222,7 @@ index a3602fecb..836f5d406 100644
      /// The world's scoreboard, used for tracking scores, objectives, and display information.
      pub scoreboard: std::sync::Mutex<Scoreboard>,
      /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
-@@ -417,6 +418,7 @@ impl World {
+@@ -503,6 +504,7 @@ impl World {
              entities: ArcSwap::new(Arc::new(Vec::new())),
              entity_index: Arc::default(),
              island_schedule: std::sync::Mutex::default(),
@@ -2322,8 +2230,8 @@ index a3602fecb..836f5d406 100644
              scoreboard: std::sync::Mutex::new(Scoreboard::default()),
              worldborder: std::sync::Mutex::new(Worldborder::new(
                  0.0,
-@@ -684,18 +686,20 @@ impl World {
-         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
+@@ -841,18 +843,20 @@ impl World {
+         unloading: bool,
      ) {
          let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
 -        for entity in entities {
@@ -2354,7 +2262,7 @@ index a3602fecb..836f5d406 100644
          for pos in snapshot_chunks {
              groups.entry(pos).or_default();
          }
-@@ -1848,9 +1852,23 @@ impl World {
+@@ -2109,9 +2113,23 @@ impl World {
          let block_entity_count = block_entities.len();
 
          let t_be = std::time::Instant::now();
@@ -2379,7 +2287,7 @@ index a3602fecb..836f5d406 100644
              }
          });
          // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-@@ -4256,7 +4274,7 @@ impl World {
+@@ -4627,7 +4645,7 @@ impl World {
          // stay hidden until the next change.
          player.get_entity().refresh_synced_data();
 
@@ -2388,7 +2296,7 @@ index a3602fecb..836f5d406 100644
          // Update commands
 
          player.set_health(20.0);
-@@ -4402,6 +4420,9 @@ impl World {
+@@ -4773,6 +4791,9 @@ impl World {
 
      #[allow(clippy::too_many_lines)]
      pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
@@ -2398,7 +2306,7 @@ index a3602fecb..836f5d406 100644
          let last_death_location = player
              .last_death_location
              .lock()
-@@ -4688,6 +4709,7 @@ impl World {
+@@ -5059,6 +5080,7 @@ impl World {
 
          // Send teleport packet after at least the center chunk was delivered
          player.request_teleport(position, yaw, pitch);
@@ -2406,7 +2314,7 @@ index a3602fecb..836f5d406 100644
 
          target_world.refresh_java_player_for_bedrock(player).await;
      }
-@@ -5261,6 +5283,11 @@ impl World {
+@@ -5658,6 +5680,11 @@ impl World {
              .level
              .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
              .await;
@@ -2418,8 +2326,8 @@ index a3602fecb..836f5d406 100644
          // A cancelled `ChunkSend` keeps the chunk pending -> the batch path fires it again,
          // and parks it for a later retry if cancelled there too.
          if java_client
-@@ -5588,6 +5615,29 @@ impl World {
-         }
+@@ -5991,6 +6018,29 @@ impl World {
+         true
      }
 
 +    fn with_entity_snapshot<T>(&self, action: impl FnOnce() -> T) -> T {
@@ -2448,7 +2356,7 @@ index a3602fecb..836f5d406 100644
      pub async fn remove_entities_in_chunks(
          &self,
          chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
-@@ -5598,19 +5648,21 @@ impl World {
+@@ -6005,19 +6055,21 @@ impl World {
          }
          let mut entities_to_remove = Vec::new();
 
@@ -2481,8 +2389,8 @@ index a3602fecb..836f5d406 100644
 -            new_entities
          });
 
-         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied())
-@@ -5796,9 +5848,10 @@ impl World {
+         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
+@@ -6203,9 +6255,10 @@ impl World {
          let block_moved = flags.contains(BlockFlags::MOVED);
 
          if is_new_block
@@ -2496,7 +2404,7 @@ index a3602fecb..836f5d406 100644
              && let Some(entity) = self.get_block_entity(position)
          {
              if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-@@ -6351,7 +6404,7 @@ impl World {
+@@ -6806,7 +6859,7 @@ impl World {
                      (position.0.z & 15) as usize,
                  )
                  .unwrap_or(0);
@@ -2506,7 +2414,6 @@ index a3602fecb..836f5d406 100644
              &Biome::PLAINS
          }
 diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
-index 2c4c48527..a615767a3 100644
 --- a/crates/pumpkin-core/src/world/natural_spawner.rs
 +++ b/crates/pumpkin-core/src/world/natural_spawner.rs
 @@ -6,6 +6,7 @@ use crate::world::World;
@@ -2564,34 +2471,34 @@ index 2c4c48527..a615767a3 100644
      }
  }
 
-@@ -584,10 +582,11 @@ pub fn spawn_mobs_for_chunk_generation(
+@@ -586,10 +584,11 @@ pub fn spawn_mobs_for_chunk_generation(
      chunk_x: i32,
      chunk_z: i32,
  ) {
 -    let mob_settings = &biome.spawners;
 -    let creatures = &mob_settings.creature;
 -
--    if creatures.is_empty() || !world.level_info.load().game_rules.spawn_mobs {
+-    if !creatures.iter().any(|s| s.weight > 0) || !world.level_info.load().game_rules.spawn_mobs {
 +    let empty = spawn_roster(biome.id, MobCategory::CREATURE.id).map_or_else(
-+        || biome.spawners.creature.is_empty(),
++        || !biome.spawners.creature.iter().any(|s| s.weight > 0),
 +        |roster| roster.total_weight() == 0,
 +    );
 +    if empty || !world.level_info.load().game_rules.spawn_mobs {
          return;
      }
 
-@@ -595,8 +594,8 @@ pub fn spawn_mobs_for_chunk_generation(
+@@ -597,8 +596,8 @@ pub fn spawn_mobs_for_chunk_generation(
      let zo = chunk_z << 4;
 
      while rand::random::<f32>() < biome.creature_spawn_probability {
--        let Some(spawner_data) = creatures.choose(&mut rand::rng()) else {
+-        let Some(spawner_data) = choose_spawner(creatures, &mut rand::rng()) else {
 -            continue;
 +        let Some(spawner_data) = choose_biome_spawner(biome, &MobCategory::CREATURE) else {
 +            break;
          };
 
          let count = spawner_data.min_count
-@@ -805,6 +804,9 @@ pub fn spawn_category_for_position(
+@@ -812,6 +811,9 @@ pub fn spawn_category_for_position(
                      current_spawner = Some(spawner);
                      max = spawner.min_count
                          + rng().random_range(0..=(spawner.max_count - spawner.min_count).max(0));
@@ -2601,93 +2508,98 @@ index 2c4c48527..a615767a3 100644
                  }
 
                  let Some(spawner) = current_spawner else {
-@@ -920,14 +922,8 @@ pub fn is_right_distance_to_player_and_spawn_point(
+@@ -967,22 +969,28 @@ fn structure_spawn_override_at(
+     None
  }
 
- #[must_use]
--pub fn can_spawn_mob_at(
--    world: &World,
--    category: &'static MobCategory,
--    spawner_type: &'static str,
--    pos: &BlockPos,
--) -> bool {
--    let biome = world.level.get_rough_biome(pos);
--    let spawners = match category.id {
-+fn builtin_spawners(biome: &Biome, category: &MobCategory) -> &'static [Spawner] {
-+    match category.id {
-         id if id == MobCategory::MONSTER.id => biome.spawners.monster,
-         id if id == MobCategory::CREATURE.id => biome.spawners.creature,
-         id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
-@@ -939,16 +935,40 @@ pub fn can_spawn_mob_at(
-         id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
-         id if id == MobCategory::MISC.id => biome.spawners.misc,
-         _ => biome.spawners.misc,
--    };
-+    }
-+}
-+
-+#[must_use]
-+pub fn can_spawn_mob_at(
+-fn mobs_at(world: &World, category: &'static MobCategory, pos: &BlockPos) -> &'static [Spawner] {
+-    if let Some(Some(spawns)) = world.level.with_structure_spawn_bounds(pos, |bounds| {
+-        if bounds.is_empty() {
+-            return None;
+-        }
+-        let below_is_nether_bricks = category.id == MobCategory::MONSTER.id
+-            && bounds
+-                .iter()
+-                .any(|b| b.structure == pumpkin_data::structures::StructureKeys::Fortress)
+-            && world.get_block(&pos.down()).id == Block::NETHER_BRICKS.id;
+-        structure_spawn_override_at(bounds, category, pos, below_is_nether_bricks)
+-    }) {
+-        return spawns;
+-    }
++fn structure_mobs_at(
 +    world: &World,
 +    category: &'static MobCategory,
-+    spawner_type: &'static str,
 +    pos: &BlockPos,
-+) -> bool {
-+    let biome = world.level.get_rough_biome(pos);
++) -> Option<&'static [Spawner]> {
++    world
++        .level
++        .with_structure_spawn_bounds(pos, |bounds| {
++            if bounds.is_empty() {
++                return None;
++            }
++            let below_is_nether_bricks = category.id == MobCategory::MONSTER.id
++                && bounds
++                    .iter()
++                    .any(|b| b.structure == pumpkin_data::structures::StructureKeys::Fortress)
++                && world.get_block(&pos.down()).id == Block::NETHER_BRICKS.id;
++            structure_spawn_override_at(bounds, category, pos, below_is_nether_bricks)
++        })
++        .flatten()
++}
+
+-    let biome = world.level.get_rough_biome(pos);
++fn builtin_spawners(biome: &Biome, category: &MobCategory) -> &'static [Spawner] {
+     match category.id {
+         id if id == MobCategory::MONSTER.id => biome.spawners.monster,
+         id if id == MobCategory::CREATURE.id => biome.spawners.creature,
+@@ -1005,10 +1013,18 @@ pub fn can_spawn_mob_at(
+     spawner_type: &'static str,
+     pos: &BlockPos,
+ ) -> bool {
+-    let spawners = mobs_at(world, category, pos);
      let target = spawner_type
          .strip_prefix("minecraft:")
          .unwrap_or(spawner_type);
--    spawners.iter().any(|s| {
-+    if let Some(roster) = spawn_roster(biome.id, category.id) {
-+        return roster.contains(target);
-+    }
-+    builtin_spawners(biome, category).iter().any(|s| {
++    let spawners = if let Some(spawners) = structure_mobs_at(world, category, pos) {
++        spawners
++    } else {
++        let biome = world.level.get_rough_biome(pos);
++        if let Some(roster) = spawn_roster(biome.id, category.id) {
++            return roster.contains(target);
++        }
++        builtin_spawners(biome, category)
++    };
+     spawners.iter().any(|s| {
          let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
          name == target
-     })
- }
-
+@@ -1029,9 +1045,22 @@ pub fn get_random_spawn_mob_at(
+         && rng().random::<f32>() < 0.98f32
+     {
+         None
++    } else if let Some(spawners) = structure_mobs_at(world, category, block_pos) {
++        choose_spawner(spawners, &mut rng())
+     } else {
+-        choose_spawner(mobs_at(world, category, block_pos), &mut rng())
++        choose_biome_spawner(biome, category)
++    }
++}
++
 +fn choose_biome_spawner(biome: &Biome, category: &MobCategory) -> Option<&'static Spawner> {
 +    let Some(roster) = spawn_roster(biome.id, category.id) else {
-+        return builtin_spawners(biome, category).choose(&mut rng());
++        return choose_spawner(builtin_spawners(biome, category), &mut rng());
 +    };
 +    let total = roster.total_weight();
 +    if total == 0 {
 +        return None;
-+    }
-+    roster.pick(rng().random_range(0..total))
-+}
-+
- #[must_use]
- pub fn get_random_spawn_mob_at(
-     world: &Arc<World>,
-@@ -962,20 +982,7 @@ pub fn get_random_spawn_mob_at(
-     {
-         None
-     } else {
--        match category.id {
--            id if id == MobCategory::MONSTER.id => biome.spawners.monster,
--            id if id == MobCategory::CREATURE.id => biome.spawners.creature,
--            id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
--            id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
--            id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
--                biome.spawners.underground_water_creature
--            }
--            id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
--            id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
--            id if id == MobCategory::MISC.id => biome.spawners.misc,
--            _ => biome.spawners.misc,
--        }
--        .choose(&mut rng())
-+        choose_biome_spawner(biome, category)
      }
++    roster.pick(rng().random_range(0..total))
  }
 
+ /// Picks a spawner in proportion to its weight, like vanilla `WeightedList::getRandom`.
 diff --git a/crates/pumpkin-data/Cargo.toml b/crates/pumpkin-data/Cargo.toml
-index 99d51016f..33210afda 100644
 --- a/crates/pumpkin-data/Cargo.toml
 +++ b/crates/pumpkin-data/Cargo.toml
-@@ -178,6 +178,7 @@ block = []
+@@ -182,6 +182,7 @@ block = []
  potion_brewing = []
 
  [dependencies]
@@ -2696,7 +2608,6 @@ index 99d51016f..33210afda 100644
  pumpkin-util.workspace = true
  pumpkin-nbt.workspace = true
 diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
-index 864937d79..e55b71ae9 100644
 --- a/crates/pumpkin-data/build.rs
 +++ b/crates/pumpkin-data/build.rs
 @@ -25,24 +25,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -2790,7 +2701,6 @@ index 864937d79..e55b71ae9 100644
 
 diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
 new file mode 100644
-index 000000000..dbaf2ad44
 --- /dev/null
 +++ b/crates/pumpkin-data/src/biome_registry.rs
 @@ -0,0 +1,228 @@
@@ -3024,7 +2934,6 @@ index 000000000..dbaf2ad44
 +}
 diff --git a/crates/pumpkin-data/src/biome_tags.rs b/crates/pumpkin-data/src/biome_tags.rs
 new file mode 100644
-index 000000000..6b3811998
 --- /dev/null
 +++ b/crates/pumpkin-data/src/biome_tags.rs
 @@ -0,0 +1,66 @@
@@ -3096,10 +3005,9 @@ index 000000000..6b3811998
 +}
 diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src/block_registry.rs
 new file mode 100644
-index 000000000..df87302c0
 --- /dev/null
 +++ b/crates/pumpkin-data/src/block_registry.rs
-@@ -0,0 +1,2618 @@
+@@ -0,0 +1,2641 @@
 +//! Runtime blocks registered by plugins on top of the generated vanilla blocks.
 +//!
 +//! Registered blocks get the ids `BlockId::COUNT + index` and their states `BlockStateId::COUNT +
@@ -3897,6 +3805,28 @@ index 000000000..df87302c0
 +            as u16
 +    }
 +
++    /// The layout of the properties that have a vanilla name and values, for the slot-based
++    /// lookups `Block` shares with vanilla blocks. Any other property has no slot.
++    fn property_slots(&self) -> &'static [crate::blocks::PropertySlot] {
++        self.properties
++            .iter()
++            .filter_map(|layout| {
++                let key = crate::PropertyKey::from_str(layout.name)?;
++                let values = layout
++                    .values
++                    .iter()
++                    .map(|value| Property::from_key_value_str(key, value))
++                    .collect::<Option<Vec<_>>>()?;
++                Some(crate::blocks::PropertySlot {
++                    key,
++                    stride: u16::try_from(layout.stride).ok()?,
++                    values: values.leak(),
++                })
++            })
++            .collect::<Vec<_>>()
++            .leak()
++    }
++
 +    /// Property names and values of a state, in property (name) order.
 +    #[must_use]
 +    pub fn to_props(&self, state_index: u16) -> Vec<(&'static str, &'static str)> {
@@ -4469,6 +4399,7 @@ index 000000000..df87302c0
 +            flammable: None,
 +            experience: None,
 +            loot_table: None,
++            property_slots: info.property_slots(),
 +        }));
 +        let info: &'static DynamicBlockInfo = Box::leak(Box::new(info));
 +
@@ -5719,7 +5650,6 @@ index 000000000..df87302c0
 +    }
 +}
 diff --git a/crates/pumpkin-data/src/block_state.rs b/crates/pumpkin-data/src/block_state.rs
-index 80ad49431..47fcc66d0 100644
 --- a/crates/pumpkin-data/src/block_state.rs
 +++ b/crates/pumpkin-data/src/block_state.rs
 @@ -1,6 +1,7 @@
@@ -5779,15 +5709,15 @@ index 80ad49431..47fcc66d0 100644
      #[inline]
      #[must_use]
      pub const fn new(inner: u16) -> Option<Self> {
-@@ -308,6 +306,7 @@ impl BlockStateId {
-         None
+@@ -316,6 +314,7 @@ impl BlockStateId {
+         Self(inner)
      }
 
 +    /// A generated state id, air for anything else. See [`Self::new`].
      #[inline]
      #[must_use]
      pub const fn new_or_air(inner: u16) -> Self {
-@@ -317,6 +316,34 @@ impl BlockStateId {
+@@ -325,6 +324,34 @@ impl BlockStateId {
          Self::AIR
      }
 
@@ -5822,7 +5752,7 @@ index 80ad49431..47fcc66d0 100644
      #[inline(always)]
      #[must_use]
      pub const fn as_u16(self) -> u16 {
-@@ -325,55 +352,55 @@ impl BlockStateId {
+@@ -333,55 +360,55 @@ impl BlockStateId {
 
      #[inline]
      #[must_use]
@@ -5887,7 +5817,7 @@ index 80ad49431..47fcc66d0 100644
          self.to_state().is_center_solid(side)
      }
 
-@@ -410,31 +437,31 @@ impl std::fmt::Display for BlockStateId {
+@@ -418,31 +445,31 @@ impl std::fmt::Display for BlockStateId {
 
  //This is the Layout of state_props in the right order
  // state_flags
@@ -5941,10 +5871,9 @@ index 80ad49431..47fcc66d0 100644
  #[cfg(test)]
  mod tests {
 diff --git a/crates/pumpkin-data/src/blocks.rs b/crates/pumpkin-data/src/blocks.rs
-index b5bd363aa..b12dbff1f 100644
 --- a/crates/pumpkin-data/src/blocks.rs
 +++ b/crates/pumpkin-data/src/blocks.rs
-@@ -129,7 +129,7 @@ impl Taggable for Block {
+@@ -157,7 +157,7 @@ impl Taggable for Block {
 
  impl ToResourceLocation for &'static Block {
      fn to_resource_location(&self) -> ResourceLocation {
@@ -5953,7 +5882,7 @@ index b5bd363aa..b12dbff1f 100644
      }
  }
 
-@@ -184,7 +184,7 @@ impl Block {
+@@ -212,7 +212,7 @@ impl Block {
      }
 
      #[must_use]
@@ -5962,7 +5891,7 @@ index b5bd363aa..b12dbff1f 100644
          id.is_waterlogged()
      }
 
-@@ -387,11 +387,13 @@ impl BlockId {
+@@ -445,11 +445,13 @@ impl BlockId {
      // depends on generated impl:
      // pub(crate) const BLOCK_COUNT: u16;
 
@@ -5978,7 +5907,7 @@ index b5bd363aa..b12dbff1f 100644
      #[inline]
      #[must_use]
      pub const fn new(inner: u16) -> Option<Self> {
-@@ -401,6 +403,7 @@ impl BlockId {
+@@ -459,6 +461,7 @@ impl BlockId {
          None
      }
 
@@ -5986,7 +5915,7 @@ index b5bd363aa..b12dbff1f 100644
      #[inline]
      #[must_use]
      pub const fn new_or_air(inner: u16) -> Self {
-@@ -410,9 +413,37 @@ impl BlockId {
+@@ -468,9 +471,37 @@ impl BlockId {
          Self::AIR
      }
 
@@ -6025,7 +5954,7 @@ index b5bd363aa..b12dbff1f 100644
          Block::from_id(self)
      }
 
-@@ -426,6 +457,8 @@ impl BlockId {
+@@ -484,6 +515,8 @@ impl BlockId {
      #[must_use]
      pub fn has_tag(self, tag: Tag) -> bool {
          tag.1.contains(&self.0)
@@ -6035,7 +5964,6 @@ index b5bd363aa..b12dbff1f 100644
  }
 
 diff --git a/crates/pumpkin-data/src/data_component_impl/mod.rs b/crates/pumpkin-data/src/data_component_impl/mod.rs
-index 66f49e022..61696066d 100644
 --- a/crates/pumpkin-data/src/data_component_impl/mod.rs
 +++ b/crates/pumpkin-data/src/data_component_impl/mod.rs
 @@ -700,9 +700,141 @@ pub use entity_variant::*;
@@ -6182,7 +6110,6 @@ index 66f49e022..61696066d 100644
          DataComponent::Enchantments => Some(EnchantmentsImpl::read_data(data)?.to_dyn()),
 diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
 new file mode 100644
-index 000000000..3dc5c310e
 --- /dev/null
 +++ b/crates/pumpkin-data/src/dynamic_tag.rs
 @@ -0,0 +1,578 @@
@@ -6764,11 +6691,22 @@ index 000000000..3dc5c310e
 +        );
 +    }
 +}
+diff --git a/crates/pumpkin-data/src/fluid.rs b/crates/pumpkin-data/src/fluid.rs
+--- a/crates/pumpkin-data/src/fluid.rs
++++ b/crates/pumpkin-data/src/fluid.rs
+@@ -80,7 +80,7 @@ impl Fluid {
+     /// Vanilla `BlockState.getFluidState().getType()`.
+     #[must_use]
+     #[inline]
+-    pub const fn of_block_state(id: BlockStateId) -> &'static Self {
++    pub fn of_block_state(id: BlockStateId) -> &'static Self {
+         // extractor IS_LIQUID: fluid state not empty
+         if !id.to_state().is_liquid() {
+             return &Self::EMPTY;
 diff --git a/crates/pumpkin-data/src/generated/block.rs b/crates/pumpkin-data/src/generated/block.rs
-index d549ba33d..69f8d72a6 100644
 --- a/crates/pumpkin-data/src/generated/block.rs
 +++ b/crates/pumpkin-data/src/generated/block.rs
-@@ -6523,7 +6523,7 @@ pub const fn is_air(id: BlockStateId) -> bool {
+@@ -7148,7 +7148,7 @@ pub const fn is_air(id: BlockStateId) -> bool {
  }
  #[inline(always)]
  #[must_use]
@@ -6777,7 +6715,7 @@ index d549ba33d..69f8d72a6 100644
      BlockState::from_id(id).is_liquid()
  }
  #[inline(always)]
-@@ -6536,6 +6536,8 @@ pub const fn blocks_movement(block_state: &BlockState, id: BlockId) -> bool {
+@@ -7161,6 +7161,8 @@ pub const fn blocks_movement(block_state: &BlockState, id: BlockId) -> bool {
      block_state.is_solid() && !matches!(id, BlockId::COBWEB | BlockId::BAMBOO_SAPLING)
  }
  impl BlockState {
@@ -6786,7 +6724,7 @@ index d549ba33d..69f8d72a6 100644
      const STATE_ID_TO_BEDROCK: &[u32] = &[
          3690217760, 2150698529, 3385275638, 118998978, 2538477610, 1362605798, 1683032592,
          200169620, 3727763636, 3727763636, 2186211206, 1884368513, 1711067891, 1711067891,
-@@ -11472,19 +11474,25 @@ impl BlockState {
+@@ -12097,19 +12099,25 @@ impl BlockState {
      #[doc = r" If you need access to the block use `BlockState::from_id_with_block` instead."]
      #[inline]
      #[must_use]
@@ -6814,7 +6752,7 @@ index d549ba33d..69f8d72a6 100644
          unsafe { *lookup(Self::STATE_ID_TO_BEDROCK, id.as_u16()) }
      }
  }
-@@ -572968,6 +572976,7 @@ impl Block {
+@@ -586786,6 +586794,7 @@ impl Block {
          mappings::BLOCK_FROM_NAME_MAP
              .get(name)
              .map(|id| Self::from_id(*id))
@@ -6822,7 +6760,7 @@ index d549ba33d..69f8d72a6 100644
      }
      #[doc = r" Try to get a block from a namespace prefixed name."]
      #[must_use]
-@@ -572976,22 +572985,29 @@ impl Block {
+@@ -586794,22 +586803,29 @@ impl Block {
          mappings::BLOCK_FROM_NAME_MAP
              .get(key)
              .map(|id| Self::from_id(*id))
@@ -6855,7 +6793,7 @@ index d549ba33d..69f8d72a6 100644
          #[allow(unreachable_patterns)]
          match id {
              0u16 => Some(Self::from_id(BlockId::AIR)),
-@@ -574136,7 +574152,7 @@ impl Block {
+@@ -587954,7 +587970,7 @@ impl Block {
              300u16 => Some(Self::from_id(BlockId::OPEN_EYEBLOSSOM)),
              301u16 => Some(Self::from_id(BlockId::CLOSED_EYEBLOSSOM)),
              245u16 => Some(Self::from_id(BlockId::FIREFLY_BUSH)),
@@ -6864,7 +6802,7 @@ index d549ba33d..69f8d72a6 100644
          }
      }
      #[track_caller]
-@@ -575123,7 +575139,7 @@ impl Block {
+@@ -588941,7 +588957,7 @@ impl Block {
              BlockId::CACTUS | BlockId::SUGAR_CANE => {
                  Box::new(CactusLikeProperties::from_state_id(state_id))
              }
@@ -6873,7 +6811,7 @@ index d549ba33d..69f8d72a6 100644
          })
      }
      #[track_caller]
-@@ -576110,7 +576126,10 @@ impl Block {
+@@ -589928,7 +589944,10 @@ impl Block {
              BlockId::CACTUS | BlockId::SUGAR_CANE => {
                  Box::new(CactusLikeProperties::from_props(props, self))
              }
@@ -6884,8 +6822,8 @@ index d549ba33d..69f8d72a6 100644
 +            },
          }
      }
-     #[doc = r" Copies matching block properties from `source_state_id` of `source_block` onto `self`."]
-@@ -577422,7 +577441,10 @@ impl BlockId {
+ }
+@@ -591223,7 +591242,10 @@ impl BlockId {
      #[doc = r" Get a [`BlockId`] from a [`BlockStateId`]"]
      #[inline]
      #[must_use]
@@ -6898,7 +6836,6 @@ index d549ba33d..69f8d72a6 100644
      }
  }
 diff --git a/crates/pumpkin-data/src/generated/data_component.rs b/crates/pumpkin-data/src/generated/data_component.rs
-index 314e29722..0acbd9149 100644
 --- a/crates/pumpkin-data/src/generated/data_component.rs
 +++ b/crates/pumpkin-data/src/generated/data_component.rs
 @@ -125,6 +125,9 @@ pub enum DataComponent {
@@ -6962,7 +6899,6 @@ index 314e29722..0acbd9149 100644
      }
  }
 diff --git a/crates/pumpkin-data/src/generated/item.rs b/crates/pumpkin-data/src/generated/item.rs
-index da555fbf1..c724063b9 100644
 --- a/crates/pumpkin-data/src/generated/item.rs
 +++ b/crates/pumpkin-data/src/generated/item.rs
 @@ -127187,10 +127187,9 @@ impl Item {
@@ -7613,7 +7549,6 @@ index da555fbf1..c724063b9 100644
          id: -417,
          registry_key: "minecraft:yellow_candle",
 diff --git a/crates/pumpkin-data/src/generated/noise_parameter.rs b/crates/pumpkin-data/src/generated/noise_parameter.rs
-index 5bff40d54..f5690c014 100644
 --- a/crates/pumpkin-data/src/generated/noise_parameter.rs
 +++ b/crates/pumpkin-data/src/generated/noise_parameter.rs
 @@ -1,4 +1,5 @@
@@ -7639,7 +7574,6 @@ index 5bff40d54..f5690c014 100644
      }
      pub fn id_to_parameters(id: &str) -> Option<&'static DoublePerlinNoiseParameters> {
 diff --git a/crates/pumpkin-data/src/generated/tag.rs b/crates/pumpkin-data/src/generated/tag.rs
-index fd9e723bd..317d4ecfb 100644
 --- a/crates/pumpkin-data/src/generated/tag.rs
 +++ b/crates/pumpkin-data/src/generated/tag.rs
 @@ -1,6 +1,8 @@
@@ -16384,7 +16318,6 @@ index fd9e723bd..317d4ecfb 100644
      fn get_tag_values(tag: &str) -> Option<&'static [&'static str]> {
 diff --git a/crates/pumpkin-data/src/item_registry.rs b/crates/pumpkin-data/src/item_registry.rs
 new file mode 100644
-index 000000000..6a92d0973
 --- /dev/null
 +++ b/crates/pumpkin-data/src/item_registry.rs
 @@ -0,0 +1,624 @@
@@ -17013,10 +16946,9 @@ index 000000000..6a92d0973
 +    }
 +}
 diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
-index 63f7e21bc..6fe3819a7 100644
 --- a/crates/pumpkin-data/src/item_stack/mod.rs
 +++ b/crates/pumpkin-data/src/item_stack/mod.rs
-@@ -950,7 +950,7 @@ impl ItemStack {
+@@ -941,7 +941,7 @@ impl ItemStack {
              return None;
          }
          let mut compound = NbtCompound::new();
@@ -17025,7 +16957,7 @@ index 63f7e21bc..6fe3819a7 100644
          compound.put_int("count", i32::from(self.item_count));
 
          let mut tag = NbtCompound::new();
-@@ -974,11 +974,11 @@ impl ItemStack {
+@@ -965,11 +965,11 @@ impl ItemStack {
          // Get ID, which is a string like "minecraft:diamond_sword"
          let full_id = compound.get_string("id")?;
 
@@ -17043,7 +16975,6 @@ index 63f7e21bc..6fe3819a7 100644
          // Vanilla `ItemStack.CODEC`: `count` defaults to 1 and must be within 1..=99.
          let count = u8::try_from(compound.get_numeric_int("count").unwrap_or(1))
 diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
-index 7b27804ea..5889ab2f5 100644
 --- a/crates/pumpkin-data/src/lib.rs
 +++ b/crates/pumpkin-data/src/lib.rs
 @@ -25,6 +25,9 @@ pub use loot_table as chest_loot_table;
@@ -17066,7 +16997,7 @@ index 7b27804ea..5889ab2f5 100644
  #[cfg(feature = "chunk_status")]
  #[rustfmt::skip]
  #[path = "generated/chunk_status.rs"]
-@@ -281,7 +287,38 @@ pub mod bedrock_voxel_shape;
+@@ -279,7 +285,38 @@ pub mod bedrock_voxel_shape;
  #[cfg(feature = "tag")]
  #[rustfmt::skip]
  #[path = "generated/tag.rs"]
@@ -17106,7 +17037,7 @@ index 7b27804ea..5889ab2f5 100644
 
  #[cfg(feature = "noise_router")]
  #[rustfmt::skip]
-@@ -314,6 +351,9 @@ pub mod status_effect;
+@@ -312,6 +349,9 @@ pub mod status_effect;
  #[path = "generated/structures.rs"]
  pub mod structures;
 
@@ -17116,7 +17047,7 @@ index 7b27804ea..5889ab2f5 100644
  #[cfg(feature = "structures")]
  #[rustfmt::skip]
  #[path = "generated/template_pool.rs"]
-@@ -468,6 +508,8 @@ pub mod potion_brewing;
+@@ -476,6 +516,8 @@ pub mod potion_brewing;
  #[cfg(feature = "block")]
  mod block_direction;
  #[cfg(feature = "block")]
@@ -17127,7 +17058,6 @@ index 7b27804ea..5889ab2f5 100644
  pub mod block_state;
 diff --git a/crates/pumpkin-data/src/structure_sets.rs b/crates/pumpkin-data/src/structure_sets.rs
 new file mode 100644
-index 000000000..abd1d4572
 --- /dev/null
 +++ b/crates/pumpkin-data/src/structure_sets.rs
 @@ -0,0 +1,87 @@
@@ -17219,7 +17149,6 @@ index 000000000..abd1d4572
 +    registry.entries.get(index).copied()
 +}
 diff --git a/crates/pumpkin-inventory/src/screen_handler.rs b/crates/pumpkin-inventory/src/screen_handler.rs
-index 3bf68dd0e..2ff6c42a4 100644
 --- a/crates/pumpkin-inventory/src/screen_handler.rs
 +++ b/crates/pumpkin-inventory/src/screen_handler.rs
 @@ -648,8 +648,12 @@ pub trait ScreenHandler: Send + Sync {
@@ -17236,7 +17165,6 @@ index 3bf68dd0e..2ff6c42a4 100644
      fn is_slot_valid(&self, slot: i32) -> bool {
          slot == -1 || slot == -999 || slot < self.get_behaviour().slots.len() as i32
 diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
-index 860f62ede..46cbab595 100644
 --- a/crates/pumpkin-protocol/src/codec/data_component.rs
 +++ b/crates/pumpkin-protocol/src/codec/data_component.rs
 @@ -1,8 +1,9 @@
@@ -17314,7 +17242,7 @@ index 860f62ede..46cbab595 100644
  #[must_use]
  pub fn data_to_proto_sound(id_or: &IdOr<SoundEvent>) -> crate::IdOr<crate::SoundEvent> {
      match id_or {
-@@ -964,11 +1022,40 @@ impl DataComponentCodec<Self> for RarityImpl {
+@@ -962,11 +1020,40 @@ impl DataComponentCodec<Self> for RarityImpl {
  }
 
  #[allow(clippy::too_many_lines)]
@@ -17355,7 +17283,7 @@ index 860f62ede..46cbab595 100644
          DataComponent::CustomData => Ok(CustomDataImpl::deserialize(seq)?.to_dyn()),
          DataComponent::MaxStackSize => Ok(MaxStackSizeImpl::deserialize(seq)?.to_dyn()),
          DataComponent::MaxDamage => Ok(MaxDamageImpl::deserialize(seq)?.to_dyn()),
-@@ -1133,6 +1220,21 @@ pub fn serialize(
+@@ -1131,6 +1218,21 @@ pub fn serialize(
      seq: &mut impl NetworkWriteExt,
  ) -> Result<(), WritingError> {
      match id {
@@ -17377,7 +17305,7 @@ index 860f62ede..46cbab595 100644
          DataComponent::CustomData => get::<CustomDataImpl>(value).serialize(seq),
          DataComponent::MaxStackSize => get::<MaxStackSizeImpl>(value).serialize(seq),
          DataComponent::MaxDamage => get::<MaxDamageImpl>(value).serialize(seq),
-@@ -1360,7 +1462,7 @@ fn deserialize_item_stack_template(
+@@ -1358,7 +1460,7 @@ fn deserialize_item_stack_template(
 
      for _ in 0..num_to_add {
          let id_val = seq.get_var_int()?.0;
@@ -17386,7 +17314,7 @@ index 860f62ede..46cbab595 100644
              .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
 
          let component_impl = deserialize(id, seq)?;
-@@ -1369,7 +1471,7 @@ fn deserialize_item_stack_template(
+@@ -1367,7 +1469,7 @@ fn deserialize_item_stack_template(
 
      for _ in 0..num_to_remove {
          let id_val = seq.get_var_int()?.0;
@@ -17395,7 +17323,7 @@ index 860f62ede..46cbab595 100644
              .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
          patch.push((id, None));
      }
-@@ -1401,14 +1503,14 @@ fn serialize_item_stack_template(
+@@ -1399,14 +1501,14 @@ fn serialize_item_stack_template(
 
      for (id, data) in &stack.patch {
          if let Some(data) = data {
@@ -17412,7 +17340,7 @@ index 860f62ede..46cbab595 100644
          }
      }
 
-@@ -1740,7 +1842,7 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
+@@ -1738,7 +1840,7 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
          let exact_len = seq.get_var_int()?.0;
          for _ in 0..exact_len {
              let comp_id = seq.get_var_int()?.0 as u8;
@@ -17422,7 +17350,6 @@ index 860f62ede..46cbab595 100644
              }
          }
 diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
-index 68d14d206..1fcc3c073 100644
 --- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
 +++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
 @@ -1,5 +1,8 @@
@@ -17435,7 +17362,7 @@ index 68d14d206..1fcc3c073 100644
  use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
  use pumpkin_data::data_component::DataComponent;
  use pumpkin_data::data_component_impl::{
-@@ -49,14 +52,14 @@ fn serialize_item_stack_with_id(
+@@ -65,14 +68,14 @@ fn serialize_item_stack_with_id(
 
              for (id, data) in &stack.patch {
                  if let Some(data) = data {
@@ -17452,7 +17379,7 @@ index 68d14d206..1fcc3c073 100644
                  }
              }
 
-@@ -114,7 +117,7 @@ fn serialize_length_prefixed_item_stack_with_id(
+@@ -130,7 +133,7 @@ fn serialize_length_prefixed_item_stack_with_id(
 
              for (id, data) in &stack.patch {
                  if let Some(data) = data {
@@ -17461,7 +17388,7 @@ index 68d14d206..1fcc3c073 100644
                      let mut comp_buf = Vec::new();
                      serialize(*id, data.as_ref(), &mut comp_buf)?;
                      write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
-@@ -124,7 +127,7 @@ fn serialize_length_prefixed_item_stack_with_id(
+@@ -140,7 +143,7 @@ fn serialize_length_prefixed_item_stack_with_id(
 
              for (id, data) in &stack.patch {
                  if data.is_none() {
@@ -17470,7 +17397,7 @@ index 68d14d206..1fcc3c073 100644
                  }
              }
 
-@@ -154,7 +157,7 @@ fn serialize_item_cost_with_id(
+@@ -170,7 +173,7 @@ fn serialize_item_cost_with_id(
      write.put_var_int(&VarInt(component_count))?;
      for (id, data) in &stack.patch {
          if let Some(data) = data {
@@ -17479,7 +17406,7 @@ index 68d14d206..1fcc3c073 100644
              serialize(*id, data.as_ref(), write)?;
          }
      }
-@@ -166,7 +169,7 @@ fn read_component_id(read: &mut impl NetworkReadExt) -> Result<DataComponent, Re
+@@ -182,7 +185,7 @@ fn read_component_id(read: &mut impl NetworkReadExt) -> Result<DataComponent, Re
      let id_u8 = id_val
          .try_into()
          .map_err(|_| ReadingError::Message(format!("Invalid component ID: {id_val}")))?;
@@ -17488,47 +17415,7 @@ index 68d14d206..1fcc3c073 100644
          .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))
  }
 
-@@ -284,9 +287,7 @@ impl ItemStackSerializer<'_> {
-         let mut patch = Vec::with_capacity((num_to_add + num_to_remove) as usize);
-
-         for _ in 0..num_to_add {
--            let id_val = read.get_var_int()?.0;
--            let id = DataComponent::try_from_id(id_val as u8)
--                .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
-+            let id = read_component_id(read)?;
-
-             let component_impl = if id == DataComponent::CustomData {
-                 CustomDataImpl::deserialize(read)?.to_dyn()
-@@ -297,9 +298,7 @@ impl ItemStackSerializer<'_> {
-         }
-
-         for _ in 0..num_to_remove {
--            let id_val = read.get_var_int()?.0;
--            let id = DataComponent::try_from_id(id_val as u8)
--                .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
-+            let id = read_component_id(read)?;
-             patch.push((id, None));
-         }
-
-@@ -442,7 +441,7 @@ impl ItemStackSerializer<'_> {
-
-         for _ in 0..num_to_add {
-             let id_val = read.get_var_int()?.0;
--            let id = DataComponent::try_from_id(id_val as u8)
-+            let id = component_from_wire_id(id_val as u8)
-                 .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
-
-             let component_impl = if id == DataComponent::CustomData {
-@@ -455,7 +454,7 @@ impl ItemStackSerializer<'_> {
-
-         for _ in 0..num_to_remove {
-             let id_val = read.get_var_int()?.0;
--            let id = DataComponent::try_from_id(id_val as u8)
-+            let id = component_from_wire_id(id_val as u8)
-                 .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
-             patch.push((id, None));
-         }
-@@ -622,14 +621,14 @@ impl ItemStackSerializer<'_> {
+@@ -651,14 +654,14 @@ impl ItemStackSerializer<'_> {
 
          for (id, data) in &self.0.patch {
              if let Some(data) = data {
@@ -17545,40 +17432,24 @@ index 68d14d206..1fcc3c073 100644
              }
          }
 
-@@ -775,21 +774,20 @@ impl OptionalItemStackHash {
-                 return false;
-             }
+@@ -812,7 +815,9 @@ impl OptionalItemStackHash {
+             let mut removed_claimed = vec![false; hash.components.removed.len()];
+
              for (other_id, data) in &other.patch {
+-                let wire_id = VarInt::from(other_id.to_id());
 +                let Some(wire_id) = component_wire_id(*other_id).map(VarInt::from) else {
 +                    return false;
 +                };
                  if let Some(data) = data {
                      let checksum = data.get_hash();
-                     for (id, hash) in &hash.components.added {
--                        if id == &VarInt::from(other_id.to_id()) {
-+                        if id == &wire_id {
-                             if hash == &checksum {
-                                 break;
-                             }
-                             return false;
-                         }
-                     }
--                } else if !hash
--                    .components
--                    .removed
--                    .contains(&VarInt::from(other_id.to_id()))
--                {
-+                } else if !hash.components.removed.contains(&wire_id) {
-                     return false;
-                 }
-             }
-@@ -854,3 +852,75 @@ impl From<Option<ItemStack>> for ItemStackOptionalTemplateSerializer<'_> {
-         )
+                     if !claim_matching(
+@@ -1345,3 +1350,75 @@ mod tests {
+         assert_eq!(stack.patch.len(), 1);
      }
  }
 +
 +#[cfg(test)]
-+mod tests {
++mod dynamic_item_tests {
 +    use super::*;
 +    use pumpkin_data::data_component_impl::{DamageImpl, MaxDamageImpl, Rarity, RarityImpl};
 +    use pumpkin_data::item_registry::ItemRegistration;
@@ -17649,7 +17520,6 @@ index 68d14d206..1fcc3c073 100644
 +    }
 +}
 diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
-index 14d905c58..b495d12a0 100644
 --- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
 +++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
 @@ -38,6 +38,41 @@ impl ClientPacket for CUpdateTags<'_> {
@@ -17695,7 +17565,6 @@ index 14d905c58..b495d12a0 100644
                  // no tags defined for that registry key in this version
                  // write an empty list and continue
 diff --git a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
-index 65b9ac0d5..4733bb4da 100644
 --- a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
 +++ b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
 @@ -108,6 +108,41 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
@@ -17741,7 +17610,6 @@ index 65b9ac0d5..4733bb4da 100644
                  // no tags defined for that registry key in this version
                  // write an empty list and continue
 diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
-index 1e7a2f7b5..be6892d57 100644
 --- a/crates/pumpkin-util/src/loot_table/parser.rs
 +++ b/crates/pumpkin-util/src/loot_table/parser.rs
 @@ -21,7 +21,11 @@ pub fn parse_condition_with_predicates(
@@ -17788,7 +17656,7 @@ index 1e7a2f7b5..be6892d57 100644
  }
 
  fn kind(value: &Value) -> &str {
-@@ -120,7 +142,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -133,7 +155,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
          };
          Some(Table {
              pools,
@@ -17797,7 +17665,7 @@ index 1e7a2f7b5..be6892d57 100644
          })
      }
 
-@@ -141,8 +163,8 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -154,8 +176,8 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
              entries,
              rolls,
              bonus_rolls,
@@ -17808,7 +17676,7 @@ index 1e7a2f7b5..be6892d57 100644
          })
      }
 
-@@ -197,18 +219,17 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -210,18 +232,17 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                  .and_then(Value::as_i64)
                  .and_then(|value| i32::try_from(value).ok())
                  .unwrap_or(0),
@@ -17835,7 +17703,7 @@ index 1e7a2f7b5..be6892d57 100644
      }
 
      #[allow(clippy::too_many_lines)]
-@@ -308,7 +329,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -333,7 +354,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
              }
              "entity_properties" => Self::entity_properties(value)?,
              "damage_source_properties" => Self::damage_source_properties(value),
@@ -17844,7 +17712,7 @@ index 1e7a2f7b5..be6892d57 100644
              "match_block" | "block_state_property" => {
                  Condition::MatchBlock(value.get("predicate").unwrap_or(value).clone())
              }
-@@ -342,18 +363,32 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -367,18 +388,32 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
          })
      }
 
@@ -17882,7 +17750,7 @@ index 1e7a2f7b5..be6892d57 100644
          })
      }
 
-@@ -447,103 +482,102 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+@@ -477,103 +512,102 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
          all(conditions)
      }
 
@@ -18078,7 +17946,6 @@ index 1e7a2f7b5..be6892d57 100644
      }
  }
 diff --git a/crates/pumpkin-util/src/noise/perlin.rs b/crates/pumpkin-util/src/noise/perlin.rs
-index 8dd20be96..54039f723 100644
 --- a/crates/pumpkin-util/src/noise/perlin.rs
 +++ b/crates/pumpkin-util/src/noise/perlin.rs
 @@ -666,6 +666,19 @@ pub fn legacy_fbm(
@@ -18148,7 +18015,6 @@ index 8dd20be96..54039f723 100644
          let second_random = random.next_splitter();
          let mut layers = Vec::with_capacity(octaves.len() * 2);
 diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/world.rs b/crates/pumpkin-wasm-host-v0_1/src/events/world.rs
-index 2777180ae..d95035747 100644
 --- a/crates/pumpkin-wasm-host-v0_1/src/events/world.rs
 +++ b/crates/pumpkin-wasm-host-v0_1/src/events/world.rs
 @@ -88,6 +88,7 @@ impl ToFromWasmEvent for ChunkLoad {
@@ -18158,53 +18024,51 @@ index 2777180ae..d95035747 100644
 +                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
                      inhabited_time: std::sync::atomic::AtomicU64::new(0),
                      custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
-@@ -141,6 +142,7 @@ impl ToFromWasmEvent for ChunkSave {
+                     preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+@@ -143,6 +144,7 @@ impl ToFromWasmEvent for ChunkSave {
                      status: pumpkin_data::chunk::ChunkStatus::Empty,
                      blending_data: None,
                      dirty: std::sync::atomic::AtomicBool::new(false),
 +                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
                      inhabited_time: std::sync::atomic::AtomicU64::new(0),
                      custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
-@@ -190,6 +192,7 @@ impl ToFromWasmEvent for ChunkSend {
+                     preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+@@ -194,6 +196,7 @@ impl ToFromWasmEvent for ChunkSend {
                      status: pumpkin_data::chunk::ChunkStatus::Empty,
                      blending_data: None,
                      dirty: std::sync::atomic::AtomicBool::new(false),
 +                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
                      inhabited_time: std::sync::atomic::AtomicU64::new(0),
                      custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
+                     preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
 diff --git a/crates/pumpkin-wasm-host-v0_2/src/events/world.rs b/crates/pumpkin-wasm-host-v0_2/src/events/world.rs
-index 2777180ae..d95035747 100644
 --- a/crates/pumpkin-wasm-host-v0_2/src/events/world.rs
 +++ b/crates/pumpkin-wasm-host-v0_2/src/events/world.rs
-@@ -88,6 +88,7 @@ impl ToFromWasmEvent for ChunkLoad {
-                     status: pumpkin_data::chunk::ChunkStatus::Empty,
-                     blending_data: None,
-                     dirty: std::sync::atomic::AtomicBool::new(false),
-+                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
-                     inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
-@@ -141,6 +142,7 @@ impl ToFromWasmEvent for ChunkSave {
-                     status: pumpkin_data::chunk::ChunkStatus::Empty,
-                     blending_data: None,
-                     dirty: std::sync::atomic::AtomicBool::new(false),
-+                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
-                     inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
-@@ -190,6 +192,7 @@ impl ToFromWasmEvent for ChunkSend {
-                     status: pumpkin_data::chunk::ChunkStatus::Empty,
-                     blending_data: None,
-                     dirty: std::sync::atomic::AtomicBool::new(false),
-+                    holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
-                     inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                 };
+@@ -86,6 +86,7 @@ impl ToFromWasmEvent for ChunkLoad {
+             status: pumpkin_data::chunk::ChunkStatus::Empty,
+             blending_data: None,
+             dirty: std::sync::atomic::AtomicBool::new(false),
++            holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
+             inhabited_time: std::sync::atomic::AtomicU64::new(0),
+             custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+             preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+@@ -135,6 +136,7 @@ impl ToFromWasmEvent for ChunkSave {
+             status: pumpkin_data::chunk::ChunkStatus::Empty,
+             blending_data: None,
+             dirty: std::sync::atomic::AtomicBool::new(false),
++            holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
+             inhabited_time: std::sync::atomic::AtomicU64::new(0),
+             custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+             preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+@@ -179,6 +181,7 @@ impl ToFromWasmEvent for ChunkSend {
+             status: pumpkin_data::chunk::ChunkStatus::Empty,
+             blending_data: None,
+             dirty: std::sync::atomic::AtomicBool::new(false),
++            holds_unregistered_blocks: std::sync::atomic::AtomicBool::new(false),
+             inhabited_time: std::sync::atomic::AtomicU64::new(0),
+             custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+             preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
 diff --git a/crates/pumpkin-world/src/biome/mod.rs b/crates/pumpkin-world/src/biome/mod.rs
-index e068636cb..2aa9a94dc 100644
 --- a/crates/pumpkin-world/src/biome/mod.rs
 +++ b/crates/pumpkin-world/src/biome/mod.rs
 @@ -1,7 +1,9 @@
@@ -18380,7 +18244,6 @@ index e068636cb..2aa9a94dc 100644
          assert!(
              leaked.is_empty(),
 diff --git a/crates/pumpkin-world/src/block/mod.rs b/crates/pumpkin-world/src/block/mod.rs
-index ae0a6184c..f7121c88f 100644
 --- a/crates/pumpkin-world/src/block/mod.rs
 +++ b/crates/pumpkin-world/src/block/mod.rs
 @@ -100,7 +100,7 @@ impl BlockStateCodec {
@@ -18423,10 +18286,9 @@ index ae0a6184c..f7121c88f 100644
      }
  }
 diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
-index ec64a88a2..42e95e932 100644
 --- a/crates/pumpkin-world/src/chunk/format/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/format/mod.rs
-@@ -69,9 +69,12 @@ impl Dirtiable for ChunkData {
+@@ -100,9 +100,12 @@ impl Dirtiable for ChunkData {
          self.dirty.store(flag, Ordering::Relaxed);
      }
 
@@ -18439,7 +18301,7 @@ index ec64a88a2..42e95e932 100644
      }
  }
 
-@@ -108,31 +111,51 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
+@@ -139,31 +142,51 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
          .map(|y| y.min(0))
  }
 
@@ -18499,7 +18361,7 @@ index ec64a88a2..42e95e932 100644
                      pumpkin_nbt::tag::NbtTag::String(s) => {
                          let entry =
                              crate::generation::structure::template::PaletteEntry::new(s.to_string());
-@@ -143,20 +166,36 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
+@@ -174,20 +197,36 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
                          {
                              return state.id;
                          }
@@ -18546,7 +18408,7 @@ index ec64a88a2..42e95e932 100644
                          BlockStateId::AIR
                      }
                      _ => BlockStateId::AIR,
-@@ -181,7 +220,7 @@ fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
+@@ -212,7 +251,7 @@ fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
                      pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
                      pumpkin_nbt::tag::NbtTag::String(s) => {
                          let name = s.strip_prefix("minecraft:").unwrap_or(s);
@@ -18555,7 +18417,7 @@ index ec64a88a2..42e95e932 100644
                      }
                      _ => 0,
                  })
-@@ -289,6 +328,7 @@ impl ChunkData {
+@@ -320,6 +359,7 @@ impl ChunkData {
          let mut sky_lights = vec![LightContainer::Empty(0); section_count];
          let mut block_palettes = vec![BlockPalette::default(); section_count];
          let mut biome_palettes = vec![BiomePalette::default(); section_count];
@@ -18563,7 +18425,7 @@ index ec64a88a2..42e95e932 100644
 
          if let Some(sections_list) = root_tag.get_list("sections") {
              for section_tag in sections_list {
-@@ -344,7 +384,7 @@ impl ChunkData {
+@@ -375,7 +415,7 @@ impl ChunkData {
                              .map(|arr| arr.to_vec().into_boxed_slice());
                          let palette = bs_compound
                              .get("palette")
@@ -18572,7 +18434,7 @@ index ec64a88a2..42e95e932 100644
                              .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
 
                          block_palettes[index] =
-@@ -472,6 +512,10 @@ impl ChunkData {
+@@ -503,6 +543,10 @@ impl ChunkData {
              .cloned()
              .unwrap_or_default();
 
@@ -18583,7 +18445,7 @@ index ec64a88a2..42e95e932 100644
          Ok(Self {
              section,
              heightmap: std::sync::Mutex::new(heightmaps),
-@@ -479,6 +523,7 @@ impl ChunkData {
+@@ -510,6 +554,7 @@ impl ChunkData {
              z: position.y,
              // This chunk is read from disk, so it has not been modified
              dirty: AtomicBool::new(false),
@@ -18591,24 +18453,12 @@ index ec64a88a2..42e95e932 100644
              block_ticks: ChunkTickScheduler::from_iter(block_ticks),
              fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
              pending_block_entities: std::sync::Mutex::new(block_entities),
-@@ -585,21 +630,21 @@ impl ChunkData {
+@@ -633,17 +678,20 @@ impl ChunkData {
                  .map(|&id| {
                      let block = Block::from_state_id(id);
                      let mut comp = NbtCompound::new();
 -                    let name = if block.name.starts_with("minecraft:") {
 -                        block.name.to_string()
--                    } else {
--                        format!("minecraft:{}", block.name)
--                    };
--                    comp.put_string("Name", name);
--                    if let Some(props) = block.properties(id) {
--                        let prop_vec = props.to_props();
--                        if !prop_vec.is_empty() {
--                            let mut props_comp = NbtCompound::new();
--                            for p in prop_vec {
--                                props_comp.put_string(p.key_str(), p.value_str().to_string());
--                            }
--                            comp.put_compound("Properties", props_comp);
 +                    comp.put_string("Name", block.resource_location().into_owned());
 +                    let mut props_comp = NbtCompound::new();
 +                    if let Some(info) = block.dynamic_info()
@@ -18616,18 +18466,23 @@ index ec64a88a2..42e95e932 100644
 +                    {
 +                        for (name, value) in info.to_props(index) {
 +                            props_comp.put_string(name, value.to_owned());
-                         }
-+                    } else if let Some(props) = block.properties(id) {
-+                        for prop in props.to_props() {
-+                            props_comp.put_string(prop.key_str(), prop.value_str().to_owned());
 +                        }
+                     } else {
+-                        format!("minecraft:{}", block.name)
+-                    };
+-                    comp.put_string("Name", name);
+-                    if !block.property_slots.is_empty() {
+-                        let mut props_comp = NbtCompound::new();
+                         for p in block.property_values(id) {
+-                            props_comp.put_string(p.key_str(), p.value_str().to_string());
++                            props_comp.put_string(p.key_str(), p.value_str().to_owned());
+                         }
 +                    }
 +                    if !props_comp.child_tags.is_empty() {
-+                        comp.put_compound("Properties", props_comp);
+                         comp.put_compound("Properties", props_comp);
                      }
                      NbtTag::Compound(comp)
-                 })
-@@ -617,9 +662,9 @@ impl ChunkData {
+@@ -662,9 +710,9 @@ impl ChunkData {
                  .palette
                  .iter()
                  .map(|&val| {
@@ -18639,7 +18494,7 @@ index ec64a88a2..42e95e932 100644
                          name.to_string()
                      } else {
                          format!("minecraft:{name}")
-@@ -953,9 +998,13 @@ impl ChunkData {
+@@ -1014,9 +1062,13 @@ impl ChunkData {
          let mut biome_palettes = Vec::with_capacity(section_count);
          let mut block_lights = Vec::with_capacity(section_count);
          let mut sky_lights = Vec::with_capacity(section_count);
@@ -18654,7 +18509,7 @@ index ec64a88a2..42e95e932 100644
              biome_palettes.push(BiomePalette::read_pump_binary(&mut buf)?);
 
              if !buf.has_remaining() {
-@@ -1136,6 +1185,7 @@ impl ChunkData {
+@@ -1206,6 +1258,7 @@ impl ChunkData {
              x: position.x,
              z: position.y,
              dirty: AtomicBool::new(false),
@@ -18662,7 +18517,7 @@ index ec64a88a2..42e95e932 100644
              block_ticks: ChunkTickScheduler::from_iter(block_ticks),
              fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
              pending_block_entities: std::sync::Mutex::new(block_entities),
-@@ -1636,6 +1686,113 @@ mod tests {
+@@ -1708,6 +1761,113 @@ mod tests {
          assert!(format!("{error:?}").contains("Missing yPos"));
      }
 
@@ -18776,7 +18631,7 @@ index ec64a88a2..42e95e932 100644
      #[test]
      fn extract_u16_array_from_vanilla_compound_palette() {
          let mut entry1 = NbtCompound::new();
-@@ -1651,7 +1808,10 @@ mod tests {
+@@ -1723,7 +1883,10 @@ mod tests {
          entry2.put_compound("Properties", props);
 
          let list_tag = NbtTag::List(vec![NbtTag::Compound(entry1), NbtTag::Compound(entry2)]);
@@ -18788,7 +18643,7 @@ index ec64a88a2..42e95e932 100644
 
          assert_eq!(result.len(), 2);
          assert_eq!(result[0], Block::STONE.default_state.id);
-@@ -1667,6 +1827,41 @@ mod tests {
+@@ -1739,6 +1902,41 @@ mod tests {
          assert_eq!(result[1], repeater_state);
      }
 
@@ -18830,7 +18685,7 @@ index ec64a88a2..42e95e932 100644
      #[test]
      fn extract_u8_array_from_vanilla_string_palette() {
          let list_tag = NbtTag::List(vec![
-@@ -1678,11 +1873,11 @@ mod tests {
+@@ -1750,11 +1948,11 @@ mod tests {
          assert_eq!(result.len(), 2);
          assert_eq!(
              result[0],
@@ -18845,10 +18700,9 @@ index ec64a88a2..42e95e932 100644
                  .id
          );
 diff --git a/crates/pumpkin-world/src/chunk/io/converter.rs b/crates/pumpkin-world/src/chunk/io/converter.rs
-index 2d52c29cd..100c09794 100644
 --- a/crates/pumpkin-world/src/chunk/io/converter.rs
 +++ b/crates/pumpkin-world/src/chunk/io/converter.rs
-@@ -492,6 +492,7 @@ mod tests {
+@@ -493,6 +493,7 @@ mod tests {
              light_populated: AtomicBool::new(true),
              status: ChunkStatus::Full,
              dirty: AtomicBool::new(false),
@@ -18857,10 +18711,9 @@ index 2d52c29cd..100c09794 100644
              inhabited_time: AtomicU64::new(12345),
              custom_data: Mutex::new(NbtCompound::default()),
 diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/chunk/mod.rs
-index 4d1b78cec..37ae44eb3 100644
 --- a/crates/pumpkin-world/src/chunk/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/mod.rs
-@@ -79,6 +79,9 @@ pub struct ChunkData {
+@@ -151,6 +151,9 @@ pub struct ChunkData {
      pub light_populated: AtomicBool,
      pub status: ChunkStatus,
      pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
@@ -18870,7 +18723,7 @@ index 4d1b78cec..37ae44eb3 100644
      pub dirty: AtomicBool,
      pub inhabited_time: AtomicU64,
      pub custom_data: std::sync::Mutex<NbtCompound>,
-@@ -642,6 +645,7 @@ impl ChunkData {
+@@ -720,6 +723,7 @@ impl ChunkData {
              light_populated: std::sync::atomic::AtomicBool::new(false),
              status: ChunkStatus::Full,
              blending_data: None,
@@ -18879,7 +18732,6 @@ index 4d1b78cec..37ae44eb3 100644
              inhabited_time: std::sync::atomic::AtomicU64::new(0),
              custom_data: std::sync::Mutex::new(NbtCompound::new()),
 diff --git a/crates/pumpkin-world/src/chunk/palette.rs b/crates/pumpkin-world/src/chunk/palette.rs
-index 963e40d8f..78ad1aa30 100644
 --- a/crates/pumpkin-world/src/chunk/palette.rs
 +++ b/crates/pumpkin-world/src/chunk/palette.rs
 @@ -844,7 +844,7 @@ impl BlockPalette {
@@ -18971,7 +18823,6 @@ index 963e40d8f..78ad1aa30 100644
          assert!(palette.contains_matching(|value| value == plate));
          assert!(!palette.contains_matching(|value| value == air));
 diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
-index da8d97311..f827690b8 100644
 --- a/crates/pumpkin-world/src/chunk_system/chunk_state.rs
 +++ b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
 @@ -287,6 +287,7 @@ impl Chunk {
@@ -18981,8 +18832,8 @@ index da8d97311..f827690b8 100644
 +                holds_unregistered_blocks: AtomicBool::new(false),
                  inhabited_time: AtomicU64::new(0),
                  custom_data: Mutex::new(NbtCompound::new()),
-             })),
-@@ -329,6 +330,7 @@ impl Chunk {
+                 preserved_tags: Mutex::new(NbtCompound::new()),
+@@ -361,6 +362,7 @@ impl Chunk {
              x: proto_chunk.x,
              z: proto_chunk.z,
              dirty: AtomicBool::new(true),
@@ -18991,10 +18842,9 @@ index da8d97311..f827690b8 100644
              fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
              pending_block_entities: Mutex::new(pending_block_entities),
 diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
-index 8b77ee41a..32a75b905 100644
 --- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
 +++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
-@@ -488,7 +488,7 @@ impl GenerationCache for Cache {
+@@ -465,7 +465,7 @@ impl GenerationCache for Cache {
          match &self.chunks[(dx * self.size + dz) as usize] {
              Chunk::Level(data) => {
                  // Could this happen?
@@ -19004,7 +18854,6 @@ index 8b77ee41a..32a75b905 100644
                          .get_rough_biome_absolute_y(
                              (biome_coords::to_block(biome_pos.x) & 15) as usize,
 diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
-index e426da7fc..66acd9830 100644
 --- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
 +++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
 @@ -3,7 +3,7 @@ use pumpkin_data::{Block, BlockDirection, BlockStateId};
@@ -19046,7 +18895,6 @@ index e426da7fc..66acd9830 100644
  pub enum PlacedFeatureWrapper {
      Direct(PlacedFeature),
 diff --git a/crates/pumpkin-world/src/generation/feature_order.rs b/crates/pumpkin-world/src/generation/feature_order.rs
-index 9a7f6c95a..5a3443fef 100644
 --- a/crates/pumpkin-world/src/generation/feature_order.rs
 +++ b/crates/pumpkin-world/src/generation/feature_order.rs
 @@ -103,21 +103,35 @@ const END_BIOMES: &[&Biome] = &[
@@ -19193,7 +19041,6 @@ index 9a7f6c95a..5a3443fef 100644
              step.iter()
                  .position(|feature| *feature == PlacedFeature::PatchDryGrassDesert),
 diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
-index 350346abf..f12df5abd 100644
 --- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
 +++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
 @@ -3,7 +3,9 @@ use pumpkin_data::dimension::Dimension;
@@ -19254,7 +19101,6 @@ index 350346abf..f12df5abd 100644
      let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
 
 diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
-index 370532afb..998e22c10 100644
 --- a/crates/pumpkin-world/src/generation/generator/flat.rs
 +++ b/crates/pumpkin-world/src/generation/generator/flat.rs
 @@ -31,7 +31,7 @@ impl FlatGenerator {
@@ -19267,7 +19113,6 @@ index 370532afb..998e22c10 100644
          chunk.flat_biome_map.fill(biome_id);
          chunk.stage = StagedChunkEnum::Biomes;
 diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
-index cf17d43ec..1909ce1cc 100644
 --- a/crates/pumpkin-world/src/generation/generator/mod.rs
 +++ b/crates/pumpkin-world/src/generation/generator/mod.rs
 @@ -11,10 +11,33 @@ use crate::generation::{GlobalRandomConfig, Seed};
@@ -19376,95 +19221,7 @@ index cf17d43ec..1909ce1cc 100644
              .iter()
              .enumerate()
              .filter_map(|(index, &name)| {
-diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
-index eeac135c7..6d3fe9d21 100644
---- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
-+++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
-@@ -153,16 +153,14 @@ fn search_structure_starts(
-     generator: &WorldGenerator,
-     first_in_each_placement: bool,
- ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
--    use crate::{
--        biome::{BiomeSupplier, MultiNoiseBiomeSupplier},
--        generation::{
--            noise::router::multi_noise_sampler::MultiNoiseSampler,
--            structure::{
--                height_sampler::NoiseHeightSampler,
--                lazily_generate_structure,
--                placement::should_generate_structure,
--                structures::{StructureGeneratorContext, create_chunk_random},
--            },
-+    use crate::generation::{
-+        noise::router::multi_noise_sampler::MultiNoiseSampler,
-+        proto_chunk::ProtoChunk,
-+        structure::{
-+            height_sampler::NoiseHeightSampler,
-+            lazily_generate_structure,
-+            placement::should_generate_structure,
-+            structures::{StructureGeneratorContext, create_chunk_random},
-         },
-     };
-     use pumpkin_data::structures::Structure;
-@@ -207,7 +205,20 @@ fn search_structure_starts(
-                         continue;
-                     }
-
--                    for &key in target_structures {
-+                    let ordered;
-+                    let entries = if structure_set.structures.len() == 1 {
-+                        structure_set.structures
-+                    } else {
-+                        ordered = ProtoChunk::weighted_structure_order(
-+                            structure_set.structures,
-+                            world_seed as u64,
-+                            chunk_x,
-+                            chunk_z,
-+                        );
-+                        &ordered
-+                    };
-+                    for entry in entries {
-+                        let key = entry.structure;
-                         let start = global_cache.get_or_compute_structure_start(
-                             key,
-                             chunk_x,
-@@ -218,8 +229,6 @@ fn search_structure_starts(
-                                 let mut biome_sampler = MultiNoiseSampler::generate(
-                                     &noise_generator.base_router.multi_noise,
-                                 );
--                                let biome_supplier: &dyn BiomeSupplier =
--                                    &MultiNoiseBiomeSupplier::OVERWORLD;
-                                 let context = StructureGeneratorContext {
-                                     seed: world_seed,
-                                     chunk_x,
-@@ -239,7 +248,7 @@ fn search_structure_starts(
-                                     &key,
-                                     Structure::get(&key),
-                                     context,
--                                    biome_supplier,
-+                                    &noise_generator.biome_supplier,
-                                     &mut biome_sampler,
-                                 )
-                             },
-@@ -247,6 +256,9 @@ fn search_structure_starts(
-                         let Some(_start) = start else {
-                             continue;
-                         };
-+                        if !target_structures.contains(&key) {
-+                            break;
-+                        }
-                         // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
-                         let locate_x = chunk_x << 4;
-                         let locate_z = chunk_z << 4;
-@@ -266,6 +278,7 @@ fn search_structure_starts(
-                         if first_in_each_placement {
-                             continue 'placement;
-                         }
-+                        break;
-                     }
-                 }
-             }
 diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
-index 01a1dcac8..644ca303d 100644
 --- a/crates/pumpkin-world/src/generation/mod.rs
 +++ b/crates/pumpkin-world/src/generation/mod.rs
 @@ -7,6 +7,7 @@ pub mod block_state_provider;
@@ -19476,7 +19233,6 @@ index 01a1dcac8..644ca303d 100644
  pub mod height_limit;
  pub mod height_provider;
 diff --git a/crates/pumpkin-world/src/generation/noise/perlin.rs b/crates/pumpkin-world/src/generation/noise/perlin.rs
-index 1d4a0c7cd..66a54fcec 100644
 --- a/crates/pumpkin-world/src/generation/noise/perlin.rs
 +++ b/crates/pumpkin-world/src/generation/noise/perlin.rs
 @@ -22,6 +22,16 @@ impl DoublePerlinNoiseSampler {
@@ -19497,7 +19253,6 @@ index 1d4a0c7cd..66a54fcec 100644
      }
 
 diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
-index cb6c23710..1067ff8d5 100644
 --- a/crates/pumpkin-world/src/generation/proto_chunk.rs
 +++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
 @@ -819,7 +819,7 @@ impl ProtoChunk {
@@ -19556,15 +19311,6 @@ index cb6c23710..1067ff8d5 100644
                          x,
                          z,
                          surface_estimate,
-@@ -1606,7 +1608,7 @@ impl ProtoChunk {
-     }
-
-     /// Returns the deterministic weighted fallback order for structures in a set.
--    fn weighted_structure_order(
-+    pub(crate) fn weighted_structure_order(
-         entries: &[WeightedEntry],
-         seed: u64,
-         chunk_x: i32,
 @@ -1653,7 +1655,7 @@ impl ProtoChunk {
          > = None;
          let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
@@ -19584,7 +19330,6 @@ index cb6c23710..1067ff8d5 100644
                  || !set.structures.iter().any(|entry| wanted(entry.structure))
              {
 diff --git a/crates/pumpkin-world/src/generation/rule/block_match.rs b/crates/pumpkin-world/src/generation/rule/block_match.rs
-index e484f6feb..511063724 100644
 --- a/crates/pumpkin-world/src/generation/rule/block_match.rs
 +++ b/crates/pumpkin-world/src/generation/rule/block_match.rs
 @@ -6,7 +6,7 @@ pub struct BlockMatchRuleTest {
@@ -19597,7 +19342,6 @@ index e484f6feb..511063724 100644
      }
  }
 diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
-index ffae5ac04..8ab8ce5bd 100644
 --- a/crates/pumpkin-world/src/generation/structure/placement.rs
 +++ b/crates/pumpkin-world/src/generation/structure/placement.rs
 @@ -1,7 +1,6 @@
@@ -19640,7 +19384,6 @@ index ffae5ac04..8ab8ce5bd 100644
                  (chunk_z - zone.chunk_count..=chunk_z + zone.chunk_count).any(|z| {
                      should_generate_structure(&set.placement, calculator, x, z, global_cache)
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
-index 7ba4f17f1..5f21bcd1e 100644
 --- a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
 @@ -52,7 +52,11 @@ pub(crate) fn has_valid_biomes(
@@ -19670,10 +19413,9 @@ index 7ba4f17f1..5f21bcd1e 100644
      (min_x..=max_x).all(|x| {
          (min_z..=max_z).all(|z| {
 diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
-index 4d2d1cbb8..90c1f72a3 100644
 --- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
-@@ -68,6 +68,15 @@ impl BlockTagFilter {
+@@ -66,6 +66,15 @@ impl BlockTagFilter {
      #[must_use]
      pub fn from_tag_str(tag: &str) -> Self {
          let raw_tag = tag.strip_prefix('#').unwrap_or(tag);
@@ -19690,55 +19432,9 @@ index 4d2d1cbb8..90c1f72a3 100644
              pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Block, raw_tag)
          {
 diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
-index 36dfb3095..ed701073f 100644
 --- a/crates/pumpkin-world/src/level.rs
 +++ b/crates/pumpkin-world/src/level.rs
-@@ -140,12 +140,23 @@ pub struct LevelFolder {
-
- impl Level {
-     #[must_use]
--    #[expect(clippy::too_many_lines)]
-     pub fn from_root_folder(
-         level_config: &LevelConfig,
-         root_folder: PathBuf,
-         seed: i64,
-         dimension: Dimension,
-+    ) -> Arc<Self> {
-+        Self::from_root_folder_with_settings(level_config, root_folder, seed, dimension, None)
-+    }
-+
-+    #[must_use]
-+    #[expect(clippy::too_many_lines)]
-+    pub fn from_root_folder_with_settings(
-+        level_config: &LevelConfig,
-+        root_folder: PathBuf,
-+        seed: i64,
-+        dimension: Dimension,
-+        settings: Option<&crate::world_info::WorldGenSettings>,
-     ) -> Arc<Self> {
-         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
-             Some((ns, n)) => (ns, n),
-@@ -199,8 +210,17 @@ impl Level {
-         let mut biome_source: Option<crate::world_info::BiomeSource> = None;
-         let mut structure_overrides: Option<Vec<String>> = None;
-
--        if let Some(wgs) = crate::world_info::data_files::read_world_gen_settings(main_folder)
--            && let Some(dim_settings) = wgs.dimensions.get(dimension.minecraft_name)
-+        let saved_settings;
-+        let settings = match settings {
-+            Some(settings) => Some(settings),
-+            None => {
-+                saved_settings =
-+                    crate::world_info::data_files::read_world_gen_settings(main_folder);
-+                saved_settings.as_ref()
-+            }
-+        };
-+        if let Some(dim_settings) =
-+            settings.and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
-         {
-             biome_source.clone_from(&dim_settings.generator.biome_source);
-
-@@ -961,7 +981,7 @@ impl Level {
+@@ -1044,7 +1044,7 @@ impl Level {
                  relative.z as usize,
              )
          });
@@ -19746,12 +19442,11 @@ index 36dfb3095..ed701073f 100644
 +        pumpkin_data::biome_registry::by_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
      }
 
-     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
+     pub fn with_structure_spawn_bounds<R>(
 diff --git a/crates/pumpkin-world/src/world_info/data_files.rs b/crates/pumpkin-world/src/world_info/data_files.rs
-index 0d69243f9..54b3f9852 100644
 --- a/crates/pumpkin-world/src/world_info/data_files.rs
 +++ b/crates/pumpkin-world/src/world_info/data_files.rs
-@@ -299,7 +299,12 @@ fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
+@@ -493,7 +493,12 @@ fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
                                          .get_string("type")
                                          .unwrap_or("minecraft:multi_noise")
                                          .to_string();
@@ -19765,7 +19460,7 @@ index 0d69243f9..54b3f9852 100644
                                          crate::world_info::BiomeSource::WithPreset {
                                              preset: preset.to_string(),
                                              biome_type,
-@@ -388,6 +393,10 @@ pub fn write_world_gen_settings(
+@@ -582,6 +587,10 @@ pub fn write_world_gen_settings(
          if let Some(bs) = &dim.generator.biome_source {
              let mut bs_comp = NbtCompound::new();
              match bs {
@@ -19777,10 +19472,9 @@ index 0d69243f9..54b3f9852 100644
                      bs_comp.put_string("preset", preset.clone());
                      bs_comp.put_string("type", biome_type.clone());
 diff --git a/crates/pumpkin-world/src/world_info/mod.rs b/crates/pumpkin-world/src/world_info/mod.rs
-index b389a7a4a..b0e215dfc 100644
 --- a/crates/pumpkin-world/src/world_info/mod.rs
 +++ b/crates/pumpkin-world/src/world_info/mod.rs
-@@ -231,6 +231,11 @@ impl GeneratorSettings {
+@@ -256,6 +256,11 @@ impl GeneratorSettings {
  #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
  #[serde(untagged)]
  pub enum BiomeSource {
@@ -19793,10 +19487,9 @@ index b389a7a4a..b0e215dfc 100644
          preset: String,
          #[serde(rename = "type")]
 diff --git a/tools/pumpkin-codegen/src/block.rs b/tools/pumpkin-codegen/src/block.rs
-index 96e31940e..03d7769f4 100644
 --- a/tools/pumpkin-codegen/src/block.rs
 +++ b/tools/pumpkin-codegen/src/block.rs
-@@ -1768,7 +1768,7 @@ pub fn build() -> TokenStream {
+@@ -1830,7 +1830,7 @@ pub fn build() -> TokenStream {
 
          #[inline(always)]
          #[must_use]
@@ -19805,7 +19498,7 @@ index 96e31940e..03d7769f4 100644
              BlockState::from_id(id).is_liquid()
          }
 
-@@ -1784,6 +1784,8 @@ pub fn build() -> TokenStream {
+@@ -1846,6 +1846,8 @@ pub fn build() -> TokenStream {
          }
 
          impl BlockState {
@@ -19814,7 +19507,7 @@ index 96e31940e..03d7769f4 100644
              const STATE_ID_TO_BEDROCK: &[u32] = &[
                  #block_state_to_bedrock_t
              ];
-@@ -1792,7 +1794,10 @@ pub fn build() -> TokenStream {
+@@ -1854,7 +1856,10 @@ pub fn build() -> TokenStream {
              /// If you need access to the block use `BlockState::from_id_with_block` instead.
              #[inline]
              #[must_use]
@@ -19826,7 +19519,7 @@ index 96e31940e..03d7769f4 100644
                  // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
                  unsafe { lookup(&mappings::BLOCK_STATES, id.as_u16()) }
              }
-@@ -1800,7 +1805,7 @@ pub fn build() -> TokenStream {
+@@ -1862,7 +1867,7 @@ pub fn build() -> TokenStream {
              #[doc = r" Get a block state from a state id and the corresponding block."]
              #[inline]
              #[must_use]
@@ -19835,7 +19528,7 @@ index 96e31940e..03d7769f4 100644
                  let block = Block::from_state_id(id);
                  let state = Self::from_id(id);
                  (block, state)
-@@ -1808,6 +1813,9 @@ pub fn build() -> TokenStream {
+@@ -1870,6 +1875,9 @@ pub fn build() -> TokenStream {
 
              #[must_use]
              pub const fn to_be_network_id(id: BlockStateId) -> u32 {
@@ -19845,7 +19538,7 @@ index 96e31940e..03d7769f4 100644
                  // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
                  unsafe { *lookup(Self::STATE_ID_TO_BEDROCK, id.as_u16()) }
              }
-@@ -1909,20 +1917,23 @@ pub fn build() -> TokenStream {
+@@ -1971,20 +1979,23 @@ pub fn build() -> TokenStream {
              #[inline]
              #[must_use]
              pub fn from_registry_key(name: &str) -> Option<&'static Self> {
@@ -19872,7 +19565,7 @@ index 96e31940e..03d7769f4 100644
                  // SAFETY: BlockId < BLOCK_COUNT, see layout asserts.
                  unsafe { lookup(&mappings::BLOCKS, id.as_u16()) }
              }
-@@ -1930,17 +1941,20 @@ pub fn build() -> TokenStream {
+@@ -1992,17 +2003,20 @@ pub fn build() -> TokenStream {
              /// Get a [`Block`] from a state id
              #[inline]
              #[must_use]
@@ -19896,7 +19589,7 @@ index 96e31940e..03d7769f4 100644
                  }
              }
 
-@@ -1949,7 +1963,7 @@ pub fn build() -> TokenStream {
+@@ -2011,7 +2025,7 @@ pub fn build() -> TokenStream {
              pub fn properties(&self, state_id: BlockStateId) -> Option<Box<dyn BlockProperties>> {
                  Some(match self.id {
                      #(#block_properties_from_state_and_block_id_arms)*
@@ -19905,7 +19598,7 @@ index 96e31940e..03d7769f4 100644
                  })
              }
 
-@@ -1958,7 +1972,10 @@ pub fn build() -> TokenStream {
+@@ -2020,7 +2034,10 @@ pub fn build() -> TokenStream {
              pub fn from_properties(&self, props: &[Property]) -> Box<dyn BlockProperties> {
                  match self.id {
                      #(#block_properties_from_props_and_name_arms)*
@@ -19916,8 +19609,8 @@ index 96e31940e..03d7769f4 100644
 +                    }
                  }
              }
-
-@@ -1989,7 +2006,10 @@ pub fn build() -> TokenStream {
+         }
+@@ -2033,7 +2050,10 @@ pub fn build() -> TokenStream {
              /// Get a [`BlockId`] from a [`BlockStateId`]
              #[inline]
              #[must_use]
@@ -19930,7 +19623,6 @@ index 96e31940e..03d7769f4 100644
                  unsafe { *lookup(&mappings::BLOCK_ID_FROM_STATE_ID, id.as_u16()) }
              }
 diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen/src/data_component.rs
-index 072ae7c03..2d1ccb222 100644
 --- a/tools/pumpkin-codegen/src/data_component.rs
 +++ b/tools/pumpkin-codegen/src/data_component.rs
 @@ -104,6 +104,34 @@ pub fn build() -> TokenStream {
@@ -19969,7 +19661,6 @@ index 072ae7c03..2d1ccb222 100644
          use crate::data_component_impl::*;
 
 diff --git a/tools/pumpkin-codegen/src/item.rs b/tools/pumpkin-codegen/src/item.rs
-index acd91898c..701484ec5 100644
 --- a/tools/pumpkin-codegen/src/item.rs
 +++ b/tools/pumpkin-codegen/src/item.rs
 @@ -2478,24 +2478,36 @@ pub fn build() -> TokenStream {
@@ -20015,7 +19706,6 @@ index acd91898c..701484ec5 100644
 
          impl Taggable for Item {
 diff --git a/tools/pumpkin-codegen/src/noise_parameter.rs b/tools/pumpkin-codegen/src/noise_parameter.rs
-index 4ec9f7d81..852a9ef5d 100644
 --- a/tools/pumpkin-codegen/src/noise_parameter.rs
 +++ b/tools/pumpkin-codegen/src/noise_parameter.rs
 @@ -102,6 +102,7 @@ pub fn build() -> TokenStream {
@@ -20044,7 +19734,6 @@ index 4ec9f7d81..852a9ef5d 100644
 
              pub fn id_to_parameters(id: &str) -> Option<&'static DoublePerlinNoiseParameters> {
 diff --git a/tools/pumpkin-codegen/src/tag.rs b/tools/pumpkin-codegen/src/tag.rs
-index d5a4c9f3b..8d3bf4be1 100644
 --- a/tools/pumpkin-codegen/src/tag.rs
 +++ b/tools/pumpkin-codegen/src/tag.rs
 @@ -423,11 +423,12 @@ pub(crate) fn build() -> TokenStream {

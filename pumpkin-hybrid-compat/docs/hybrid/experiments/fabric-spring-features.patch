@@ -1,18 +1,111 @@
-diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
---- a/crates/pumpkin-world/src/generation/proto_chunk.rs
-+++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
-@@ -77,6 +77,11 @@
-     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
-     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (Fluid, FluidState);
-     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
-+    fn schedule_generation_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid) {
-+        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) {
-+            chunk.schedule_fluid_tick(pos.0.x, pos.0.y, pos.0.z, fluid);
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -655,6 +655,9 @@ impl CommandExecutor for PlaceFeatureExecutor {
+         }
+
+         placer.finalize();
++        for tick in chunk.fluid_ticks {
++            context.world().schedule_fluid_tick(tick.value, tick.position, tick.delay, tick.priority);
 +        }
+         context
+             .world()
+             .queue_block_updates(&placer.changed_positions);
+diff --git a/crates/pumpkin-core/src/world/generation_cache.rs b/crates/pumpkin-core/src/world/generation_cache.rs
+--- a/crates/pumpkin-core/src/world/generation_cache.rs
++++ b/crates/pumpkin-core/src/world/generation_cache.rs
+@@ -17,6 +17,7 @@ use pumpkin_world::{
+         blender::blending_data::BlendingData, height_limit::HeightLimitView,
+         proto_chunk::GenerationCache,
+     },
++    tick::TickPriority,
+     world::{BlockAccessor, BlockFlags},
+ };
+ use rustc_hash::FxHashMap;
+@@ -30,6 +31,7 @@ pub struct WorldGenerationCache {
+     pending: Vec<(BlockPos, BlockStateId)>,
+     overlay: FxHashMap<BlockPos, BlockStateId>,
+     block_entities: Vec<NbtCompound>,
++    fluid_ticks: Vec<(BlockPos, &'static Fluid)>,
+ }
+
+ impl WorldGenerationCache {
+@@ -43,6 +45,7 @@ impl WorldGenerationCache {
+             pending: Vec::new(),
+             overlay: FxHashMap::default(),
+             block_entities: Vec::new(),
++            fluid_ticks: Vec::new(),
+         }
+     }
+
+@@ -74,6 +77,9 @@ impl WorldGenerationCache {
+             self.world
+                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
+         }
++        for (pos, fluid) in self.fluid_ticks {
++            self.world.schedule_fluid_tick(fluid, pos, 0, TickPriority::Normal);
++        }
+         for nbt in self.block_entities {
+             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
+                 self.world.add_block_entity(block_entity);
+@@ -145,6 +151,10 @@ impl GenerationCache for WorldGenerationCache {
+         self.pending.push((position, block_state.id));
+     }
+
++    fn schedule_generation_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid) {
++        self.fluid_ticks.push((pos, fluid));
 +    }
-     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
-     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
-     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
++
+     fn add_block_entity(&mut self, pos: &Vector3<i32>, mut nbt: NbtCompound) {
+         nbt.put_int("x", pos.x);
+         nbt.put_int("y", pos.y);
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -780,6 +780,14 @@ impl World {
+             self.index_test_instance_pois(pos);
+         }
+         for pos in migrations {
++            if self
++                .level
++                .loaded_chunks
++                .get(&pos)
++                .is_some_and(|chunk| chunk.fluid_ticks.has_ticks())
++            {
++                self.level.chunks_with_scheduled_ticks.insert(pos);
++            }
+             self.migrate_pending_block_entities(pos);
+         }
+
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -3,6 +3,7 @@ use std::{
+     sync::{LazyLock, OnceLock},
+ };
+
++use pumpkin_data::fluid::Fluid;
+ use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
+
+ use super::features::{
+@@ -125,6 +126,7 @@ pub enum ConfiguredFeature {
+     RandomPatch(RandomPatchFeature),
+     BlockPile(BlockPileFeature),
+     SpringFeature(SpringFeatureFeature),
++    SpringWithFluid(SpringFeatureFeature, &'static Fluid),
+     ChorusPlant(ChorusPlantFeature),
+     ReplaceSingleBlock(ReplaceSingleBlockFeature),
+     VoidStartPlatform(VoidStartPlatformFeature),
+@@ -283,6 +285,9 @@ impl ConfiguredFeature {
+                 pos,
+             ),
+             Self::SpringFeature(feature) => feature.generate(block_registry, chunk, random, pos),
++            Self::SpringWithFluid(feature, fluid) => {
++                feature.generate_with_fluid(chunk, pos, Some(fluid))
++            }
+             Self::SimpleBlock(feature) => feature.generate(block_registry, chunk, random, pos),
+             Self::RandomPatch(feature)
+             | Self::Flower(feature)
 diff --git a/crates/pumpkin-world/src/generation/feature/features/spring_feature.rs b/crates/pumpkin-world/src/generation/feature/features/spring_feature.rs
 --- a/crates/pumpkin-world/src/generation/feature/features/spring_feature.rs
 +++ b/crates/pumpkin-world/src/generation/feature/features/spring_feature.rs
@@ -22,7 +115,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/spring_feature
  use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
 
  use crate::generation::proto_chunk::GenerationCache;
-@@ -36,6 +36,15 @@
+@@ -36,6 +36,15 @@ impl SpringFeatureFeature {
          chunk: &mut T,
          _random: &mut RandomGenerator,
          pos: BlockPos,
@@ -38,7 +131,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/spring_feature
      ) -> bool {
          let valid_blocks = &self.valid_blocks;
 
-@@ -132,6 +141,9 @@
+@@ -132,6 +141,9 @@ impl SpringFeatureFeature {
          }
          if valid == self.rock_count && air == self.hole_count {
              chunk.set_block_state(&pos.0, self.state);
@@ -48,110 +141,18 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/spring_feature
              return true;
          }
          false
-diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
---- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
-+++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
-@@ -3,6 +3,7 @@
-     sync::{LazyLock, OnceLock},
- };
-
-+use pumpkin_data::fluid::Fluid;
- use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
-
- use super::features::{
-@@ -125,6 +126,7 @@
-     RandomPatch(RandomPatchFeature),
-     BlockPile(BlockPileFeature),
-     SpringFeature(SpringFeatureFeature),
-+    SpringWithFluid(SpringFeatureFeature, &'static Fluid),
-     ChorusPlant(ChorusPlantFeature),
-     ReplaceSingleBlock(ReplaceSingleBlockFeature),
-     VoidStartPlatform(VoidStartPlatformFeature),
-@@ -283,6 +285,9 @@
-                 pos,
-             ),
-             Self::SpringFeature(feature) => feature.generate(block_registry, chunk, random, pos),
-+            Self::SpringWithFluid(feature, fluid) => {
-+                feature.generate_with_fluid(chunk, pos, Some(fluid))
-+            }
-             Self::SimpleBlock(feature) => feature.generate(block_registry, chunk, random, pos),
-             Self::RandomPatch(feature)
-             | Self::Flower(feature)
-diff --git a/crates/pumpkin-core/src/world/generation_cache.rs b/crates/pumpkin-core/src/world/generation_cache.rs
---- a/crates/pumpkin-core/src/world/generation_cache.rs
-+++ b/crates/pumpkin-core/src/world/generation_cache.rs
-@@ -17,6 +17,7 @@
-         blender::blending_data::BlendingData, height_limit::HeightLimitView,
-         proto_chunk::GenerationCache,
-     },
-+    tick::TickPriority,
-     world::{BlockAccessor, BlockFlags},
- };
- use rustc_hash::FxHashMap;
-@@ -30,6 +31,7 @@
-     pending: Vec<(BlockPos, BlockStateId)>,
-     overlay: FxHashMap<BlockPos, BlockStateId>,
-     block_entities: Vec<NbtCompound>,
-+    fluid_ticks: Vec<(BlockPos, &'static Fluid)>,
- }
-
- impl WorldGenerationCache {
-@@ -43,6 +45,7 @@
-             pending: Vec::new(),
-             overlay: FxHashMap::default(),
-             block_entities: Vec::new(),
-+            fluid_ticks: Vec::new(),
-         }
-     }
-
-@@ -74,6 +77,9 @@
-             self.world
-                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
-         }
-+        for (pos, fluid) in self.fluid_ticks {
-+            self.world.schedule_fluid_tick(fluid, pos, 0, TickPriority::Normal);
-+        }
-         for nbt in self.block_entities {
-             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
-                 self.world.add_block_entity(block_entity);
-@@ -144,6 +150,10 @@
-         let position = BlockPos(*pos);
-         self.overlay.insert(position, block_state.id);
-         self.pending.push((position, block_state.id));
-+    }
-+
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -77,6 +77,11 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
+     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
+     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
+     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
 +    fn schedule_generation_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid) {
-+        self.fluid_ticks.push((pos, fluid));
-     }
-
-     fn add_block_entity(&mut self, pos: &Vector3<i32>, mut nbt: NbtCompound) {
-diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
---- a/crates/pumpkin-core/src/command/commands/place.rs
-+++ b/crates/pumpkin-core/src/command/commands/place.rs
-@@ -655,6 +655,9 @@
-         }
-
-         placer.finalize();
-+        for tick in chunk.fluid_ticks {
-+            context.world().schedule_fluid_tick(tick.value, tick.position, tick.delay, tick.priority);
++        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) {
++            chunk.schedule_fluid_tick(pos.0.x, pos.0.y, pos.0.z, fluid);
 +        }
-         context
-             .world()
-             .queue_block_updates(&placer.changed_positions);
-diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
---- a/crates/pumpkin-core/src/world/mod.rs
-+++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -793,5 +793,13 @@
-                 .map(|player| player.get_entity().chunk_pos.load()),
-         );
-         for pos in migrations {
-+            if self
-+                .level
-+                .loaded_chunks
-+                .get(&pos)
-+                .is_some_and(|chunk| chunk.fluid_ticks.has_ticks())
-+            {
-+                self.level.chunks_with_scheduled_ticks.insert(pos);
-+            }
-             self.migrate_pending_block_entities(pos);
-         }
++    }
+     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
+     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
+     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;

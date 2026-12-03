@@ -1,7 +1,7 @@
 use pumpkin_core::{
     PumpkinServer,
     plugin::{
-        BoxFuture, EventHandler,
+        BoxFuture, EventRwHandler,
         api::{
             Context, EventPriority, Plugin, PluginFuture, PluginMetadata,
             player::{player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent},
@@ -210,15 +210,15 @@ pub(super) struct BukkitAnnouncements {
 
 impl BukkitAnnouncements {
     pub(super) fn register(self: &Arc<Self>, server: &Server) {
-        server.plugin_manager.register::<PlayerJoinEvent, _>(
+        server.plugin_manager.register_blocking::<PlayerJoinEvent, _>(
             self.clone(),
             EventPriority::Normal,
-            true,
+            None,
         );
-        server.plugin_manager.register::<PlayerLeaveEvent, _>(
+        server.plugin_manager.register_blocking::<PlayerLeaveEvent, _>(
             self.clone(),
             EventPriority::Normal,
-            true,
+            None,
         );
     }
 
@@ -254,8 +254,8 @@ impl BukkitAnnouncements {
     }
 }
 
-impl EventHandler<PlayerJoinEvent> for BukkitAnnouncements {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerJoinEvent> for BukkitAnnouncements {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerJoinEvent,
@@ -271,8 +271,8 @@ impl EventHandler<PlayerJoinEvent> for BukkitAnnouncements {
     }
 }
 
-impl EventHandler<PlayerLeaveEvent> for BukkitAnnouncements {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerLeaveEvent> for BukkitAnnouncements {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerLeaveEvent,

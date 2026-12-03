@@ -6,7 +6,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
 
  use pumpkin_data::BlockStateId;
 +use pumpkin_data::attributes::Attributes;
- use pumpkin_data::block_properties::{LadderLikeProperties, VaultLikeProperties, VaultState};
+ use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
  use pumpkin_data::item::Item;
 +use pumpkin_data::item_stack::ItemStack;
  use pumpkin_data::sound::{Sound, SoundCategory};
@@ -15,7 +15,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
  use pumpkin_world::world::BlockFlags;
 
  use crate::block::entities::vault::VaultBlockEntity;
-@@ -16,6 +19,32 @@
+@@ -16,6 +19,32 @@ use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
  #[pumpkin_block("minecraft:vault")]
  pub struct VaultBlock;
 
@@ -47,8 +47,8 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
 +
  impl BlockBehaviour for VaultBlock {
      fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-         let mut props = LadderLikeProperties::default(args.block);
-@@ -50,21 +79,39 @@
+         let mut props = VaultLikeProperties::default(args.block);
+@@ -50,21 +79,39 @@ impl BlockBehaviour for VaultBlock {
              return BlockActionResult::PassToDefaultBlockAction;
          };
 
@@ -95,7 +95,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
 
          let player_uuid = args.player.gameprofile.id;
 
-@@ -77,10 +124,36 @@
+@@ -77,10 +124,36 @@ impl BlockBehaviour for VaultBlock {
              return BlockActionResult::SuccessServer;
          }
 
@@ -134,7 +134,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
 
          args.world.play_sound(
              Sound::BlockVaultInsertItem,
-@@ -106,32 +179,6 @@
+@@ -106,32 +179,6 @@ impl BlockBehaviour for VaultBlock {
              &args.position.to_f64(),
          );
 
@@ -180,7 +180,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
  use std::sync::Mutex;
  use uuid::Uuid;
 
-@@ -10,7 +11,7 @@
+@@ -10,7 +11,7 @@ pub struct VaultBlockEntity {
      pub config: Mutex<Option<NbtCompound>>,
      pub server_data: Mutex<Option<NbtCompound>>,
      pub shared_data: Mutex<Option<NbtCompound>>,
@@ -189,7 +189,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
  }
 
  impl BlockEntity for VaultBlockEntity {
-@@ -26,12 +27,21 @@
+@@ -26,12 +27,21 @@ impl BlockEntity for VaultBlockEntity {
      where
          Self: Sized,
      {
@@ -213,7 +213,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
          }
      }
 
-@@ -41,10 +51,21 @@
+@@ -41,10 +51,21 @@ impl BlockEntity for VaultBlockEntity {
          {
              nbt.put_compound("config", cfg.clone());
          }
@@ -239,7 +239,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
          }
          if let Ok(shared) = self.shared_data.lock()
              && let Some(shared) = shared.as_ref()
-@@ -70,6 +91,7 @@
+@@ -70,6 +91,7 @@ impl BlockEntity for VaultBlockEntity {
 
  impl VaultBlockEntity {
      pub const ID: &'static str = "minecraft:vault";
@@ -247,7 +247,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
 
      #[must_use]
      pub fn new(position: BlockPos) -> Self {
-@@ -78,7 +100,7 @@
+@@ -78,7 +100,7 @@ impl VaultBlockEntity {
              config: Mutex::new(None),
              server_data: Mutex::new(None),
              shared_data: Mutex::new(None),
@@ -256,7 +256,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
          }
      }
 
-@@ -89,10 +111,18 @@
+@@ -89,10 +111,18 @@ impl VaultBlockEntity {
              .contains(player_id)
      }
 
@@ -282,7 +282,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-co
 diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
 --- a/crates/pumpkin-core/src/world/loot/generation.rs
 +++ b/crates/pumpkin-core/src/world/loot/generation.rs
-@@ -9,7 +9,9 @@
+@@ -9,7 +9,9 @@ use super::{
  };
  use pumpkin_data::Enchantment;
  use pumpkin_data::data_component::DataComponent;
@@ -293,7 +293,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-c
  use pumpkin_data::effect::StatusEffect;
  use pumpkin_data::tag::{RegistryKey, get_tag_ids};
  use pumpkin_util::loot_table::LootEnchantmentOptions;
-@@ -614,6 +616,59 @@
+@@ -614,6 +616,59 @@ impl Generator<'_, '_> {
          stack.patch = template.patch;
      }
 
@@ -353,7 +353,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-c
      fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
          for functions in functions {
              for (kind, condition, enchantment) in functions.iter() {
-@@ -621,6 +676,9 @@
+@@ -621,6 +676,9 @@ impl Generator<'_, '_> {
                      continue;
                  }
                  match kind {
@@ -366,7 +366,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
 --- a/crates/pumpkin-util/src/loot_table.rs
 +++ b/crates/pumpkin-util/src/loot_table.rs
-@@ -123,6 +123,10 @@
+@@ -123,6 +123,10 @@ pub enum LootFunctionKind {
      ApplyBonus(LootBonusFormula),
      FurnaceSmelt,
      SetStewEffect(Cow<'static, [LootStewEffect]>),
@@ -380,7 +380,7 @@ diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loo
 diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
 --- a/crates/pumpkin-util/src/loot_table/parser.rs
 +++ b/crates/pumpkin-util/src/loot_table/parser.rs
-@@ -307,9 +307,17 @@
+@@ -307,9 +307,17 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                      }
                  }
                  // Other number providers can't be rolled here, so the condition is rejected.
@@ -401,7 +401,7 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
                  None => return None,
              },
              "random_chance_with_enchanted_bonus" => {
-@@ -642,6 +650,30 @@
+@@ -642,6 +650,30 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                  "set_stew_effect" => {
                      LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                  }
@@ -432,7 +432,7 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
                  _ => return None,
              };
              let enchantment = function
-@@ -674,6 +706,45 @@
+@@ -674,6 +706,45 @@ mod enchantment_tests {
      use super::*;
      use serde_json::json;
 
@@ -481,7 +481,7 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
 diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
 --- a/tools/pumpkin-codegen/src/loot_table.rs
 +++ b/tools/pumpkin-codegen/src/loot_table.rs
-@@ -272,6 +272,16 @@
+@@ -272,6 +272,16 @@ impl Generator {
                          });
                          quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
                      }

@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
-@@ -420,7 +420,9 @@ impl LocationPredicate {
+@@ -429,7 +429,9 @@ impl LocationPredicate {
              let Some(dim) = dimension else {
                  return false;
              };
@@ -12,7 +12,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
                  return false;
              }
          }
-diff --git a/after/crates/pumpkin-core/src/world/dimension_aliases.rs b/crates/pumpkin-core/src/world/dimension_aliases.rs
+diff --git a/crates/pumpkin-core/src/world/dimension_aliases.rs b/crates/pumpkin-core/src/world/dimension_aliases.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/pumpkin-core/src/world/dimension_aliases.rs
@@ -49,7 +49,7 @@ new file mode 100644
 diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
 --- a/crates/pumpkin-core/src/world/loot/predicates.rs
 +++ b/crates/pumpkin-core/src/world/loot/predicates.rs
-@@ -950,6 +950,7 @@ pub(super) fn matches_location(
+@@ -945,6 +945,7 @@ pub(super) fn matches_location(
                  let dim_name = &world.dimension.minecraft_name;
                  name.strip_prefix("minecraft:").unwrap_or(name)
                      == dim_name.strip_prefix("minecraft:").unwrap_or(dim_name)
@@ -60,7 +60,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -189,6 +189,7 @@ pub mod block_placer;
+@@ -187,6 +187,7 @@ pub mod block_placer;
  pub mod border;
  pub mod bossbar;
  pub mod custom_bossbar;
@@ -68,15 +68,15 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
  pub mod dragon_fight;
  pub mod end_podium;
  pub mod entity_tracker;
-@@ -409,6 +410,7 @@ impl World {
+@@ -466,6 +467,7 @@ impl World {
      ) -> Self {
          // TODO
          let generation_settings = NoiseSettings::from_dimension(&dimension);
 +        let min_y = dimension.min_y;
 
-         // Load portal POI from disk (PoiStorage::new automatically loads from disk if files exist)
+         // POI regions are loaded from disk when queried.
          let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
-@@ -500,7 +502,8 @@ impl World {
+@@ -533,7 +535,8 @@ impl World {
              weather: std::sync::Mutex::new(Weather::new()),
              block_registry,
              sea_level: generation_settings.sea_level,

@@ -25,7 +25,7 @@ use pumpkin_world::generation::structure::{
     template::{
         StructureProcessor, StructureTemplate, all_template_names,
         processor::{
-            Axis, BlockEntityModifier, BlockStateMatch, BlockTagFilter, HeightmapType,
+            Axis, BlockEntityModifier, BlockStateMatch, BlockTagFilter,
             IgnoredBlock, PosRuleTest, ProcessorRule, RottableBlocks, RuleTest,
         },
     },
@@ -157,13 +157,13 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
         }
         FabricProcessor::Gravity { heightmap, offset } => Ok(StructureProcessor::Gravity {
             heightmap: match heightmap.as_str() {
-                "WORLD_SURFACE" => HeightmapType::WorldSurface,
-                "OCEAN_FLOOR_WG" => HeightmapType::OceanFloorWg,
-                "OCEAN_FLOOR" => HeightmapType::OceanFloor,
-                "MOTION_BLOCKING" => HeightmapType::MotionBlocking,
-                "MOTION_BLOCKING_NO_LEAVES" => HeightmapType::MotionBlockingNoLeaves,
+                "WORLD_SURFACE" => pumpkin_util::HeightMap::WorldSurface,
+                "OCEAN_FLOOR_WG" => pumpkin_util::HeightMap::OceanFloorWg,
+                "OCEAN_FLOOR" => pumpkin_util::HeightMap::OceanFloor,
+                "MOTION_BLOCKING" => pumpkin_util::HeightMap::MotionBlocking,
+                "MOTION_BLOCKING_NO_LEAVES" => pumpkin_util::HeightMap::MotionBlockingNoLeaves,
                 // The reader rejects any other name.
-                _ => HeightmapType::WorldSurfaceWg,
+                _ => pumpkin_util::HeightMap::WorldSurfaceWg,
             },
             offset,
         }),
@@ -362,11 +362,7 @@ pub(super) fn pools(
                 })
                 .collect::<Result<_>>()
                 .map_err(|error| format!("{}: template_pool {id}: {error}", jar.display()))?;
-            let pool = TemplatePool {
-                id: id.clone(),
-                fallback: definition.fallback,
-                elements,
-            };
+            let pool = TemplatePool::new(id.clone(), definition.fallback, elements);
             if pools.insert(id.clone(), Arc::new(pool)).is_some() {
                 return Err(format!("{}: template_pool {id} duplicado", jar.display()).into());
             }

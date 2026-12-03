@@ -372,7 +372,7 @@ diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/en
 diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
 --- a/crates/pumpkin-core/src/entity/living.rs
 +++ b/crates/pumpkin-core/src/entity/living.rs
-@@ -5040,6 +5040,9 @@ impl EntityBase for LivingEntity {
+@@ -5213,6 +5213,9 @@ impl EntityBase for LivingEntity {
                  .unwrap_or_else(std::sync::PoisonError::into_inner)
                  .clone();
              if let Some(item) = item_in_use.as_ref() {
@@ -380,12 +380,12 @@ diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/
 +                    hook(&self.entity.world.load_full(), item, caller);
 +                }
                  // Consume item
-                 if let Some(food) = item.get_data_component::<FoodImpl>()
-                     && let Some(player) = caller.get_player()
+                 self.consume_food_and_effects(caller, item);
+
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -6322,7 +6322,10 @@ impl Player {
+@@ -6621,7 +6621,10 @@ impl Player {
          let item_entity = Arc::new(ItemEntity::new_with_velocity(
              entity, item_stack, velocity, 40,
          ));
@@ -397,7 +397,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
      }
 
      pub fn drop_held_item(&self, drop_stack: bool) {
-@@ -6472,6 +6475,37 @@ impl Player {
+@@ -6771,6 +6774,37 @@ impl Player {
          use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
          use pumpkin_inventory::Inventory;
 
@@ -645,7 +645,7 @@ diff --git a/crates/pumpkin-core/src/item/items/brush.rs b/crates/pumpkin-core/s
 -                item.clone(),
 +                stack.clone(),
              );
-             server.plugin_manager.fire_blocking(&server, &mut event);
+             event = server.plugin_manager.fire_blocking(&server, event);
              if event.cancelled {
 -                return BlockActionResult::Fail;
 +                return;
@@ -747,7 +747,7 @@ diff --git a/crates/pumpkin-core/src/item/items/brush.rs b/crates/pumpkin-core/s
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -252,6 +252,40 @@ pub static RANDOM_TICK_HOOK: OnceLock<Box<dyn Fn(&Arc<World>, &BlockPos, BlockSt
+@@ -294,6 +294,40 @@ pub static RANDOM_TICK_HOOK: OnceLock<Box<dyn Fn(&Arc<World>, &BlockPos, BlockSt
  pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
      OnceLock::new();
 
@@ -804,7 +804,7 @@ diff --git a/crates/pumpkin-core/src/world/neighbor_updater.rs b/crates/pumpkin-
 diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
 --- a/crates/pumpkin-data/src/item_stack/mod.rs
 +++ b/crates/pumpkin-data/src/item_stack/mod.rs
-@@ -102,6 +102,16 @@ pub const MAX_NBT_COUNT: u8 = 99;
+@@ -101,6 +101,16 @@ pub const MAX_NBT_COUNT: u8 = 99;
 
  static ITEM_STACK_ID_GEN: ItemStackIdGenerator = ItemStackIdGenerator::new();
 
@@ -821,7 +821,7 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
  impl ItemStack {
      #[must_use]
      pub fn new(item_count: u8, item: &'static Item) -> Self {
-@@ -112,6 +122,14 @@ impl ItemStack {
+@@ -111,6 +121,14 @@ impl ItemStack {
 
              uid: ITEM_STACK_ID_GEN.next_id(),
          }
@@ -836,7 +836,7 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
      }
 
      #[must_use]
-@@ -127,6 +145,7 @@ impl ItemStack {
+@@ -126,6 +144,7 @@ impl ItemStack {
 
              uid: ITEM_STACK_ID_GEN.next_id(),
          }
@@ -844,7 +844,7 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
      }
 
      /// Ignore the Bedrock UID for this `ItemStack`.
-@@ -195,6 +214,7 @@ impl ItemStack {
+@@ -194,6 +213,7 @@ impl ItemStack {
              patch: self.patch.clone(),
              uid: ITEM_STACK_ID_GEN.next_id(),
          }
@@ -852,7 +852,7 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
      }
      #[must_use]
      pub fn get_data_component_mut<T: DataComponentImpl + 'static>(&mut self) -> Option<&mut T> {
-@@ -646,6 +666,12 @@ impl ItemStack {
+@@ -643,6 +663,12 @@ impl ItemStack {
 
      #[must_use]
      pub fn is_valid_repair_item(&self, repair_item: &ItemStack) -> bool {
@@ -914,7 +914,7 @@ diff --git a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs b/crates
 diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
 --- a/crates/pumpkin-world/src/chunk/format/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/format/mod.rs
-@@ -61,6 +61,38 @@ impl PathFromLevelFolder for ChunkData {
+@@ -92,6 +92,38 @@ impl PathFromLevelFolder for ChunkData {
      fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
          folder.region_folder.join(file_name)
      }

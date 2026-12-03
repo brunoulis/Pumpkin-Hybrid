@@ -1,24 +1,7 @@
---- a/crates/pumpkin-core/src/entity/mod.rs
-+++ b/crates/pumpkin-core/src/entity/mod.rs
-@@ -977,6 +977,15 @@
-         false
-     }
-
-+    fn interact_at(
-+        &self,
-+        player: &Arc<Player>,
-+        item_stack: &mut ItemStack,
-+        _hit: Vector3<f64>,
-+    ) -> bool {
-+        self.interact(player, item_stack)
-+    }
-+
-     fn interact_with_hand(
-         &self,
-         player: &Arc<Player>,
+diff --git a/crates/pumpkin-core/src/entity/interaction.rs b/crates/pumpkin-core/src/entity/interaction.rs
 --- a/crates/pumpkin-core/src/entity/interaction.rs
 +++ b/crates/pumpkin-core/src/entity/interaction.rs
-@@ -46,7 +46,7 @@
+@@ -46,7 +46,7 @@ pub struct InteractionEntity {
      interaction_handler: Option<InteractionHandler>,
  }
 
@@ -27,7 +10,7 @@
 
  impl InteractionEntity {
      pub fn new(entity: Entity) -> Arc<Self> {
-@@ -304,7 +304,7 @@
+@@ -304,7 +304,7 @@ impl EntityBase for InteractionEntity {
 
      fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
          if let Some(handler) = &self.interaction_handler {
@@ -36,7 +19,7 @@
          }
          let timestamp = self.entity.world.load().get_world_age();
          *self
-@@ -316,4 +316,16 @@
+@@ -316,4 +316,16 @@ impl EntityBase for InteractionEntity {
          });
          true
      }
@@ -53,9 +36,29 @@
 +        )
 +    }
  }
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -1014,6 +1014,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+         false
+     }
+
++    fn interact_at(
++        &self,
++        player: &Arc<Player>,
++        item_stack: &mut ItemStack,
++        _hit: Vector3<f64>,
++    ) -> bool {
++        self.interact(player, item_stack)
++    }
++
+     fn interact_with_hand(
+         &self,
+         player: &Arc<Player>,
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -343,6 +343,13 @@
+@@ -346,6 +346,13 @@ use pumpkin_data::potion::Effect;
  const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
  const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 
@@ -69,7 +72,7 @@
  fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
      let value = uuid.as_u128();
      let mut root_vehicle = NbtCompound::new();
-@@ -1465,11 +1472,10 @@
+@@ -1515,11 +1522,10 @@ impl Player {
 
          let vehicle = self.living_entity.entity.get_vehicle();
          if let Some(vehicle) = vehicle {
@@ -84,7 +87,7 @@
          }
 
          self.stats
-@@ -8526,12 +8532,10 @@
+@@ -8827,12 +8833,10 @@ impl EntityBase for Player {
              write_last_death_location(nbt, dimension, pos);
          }
 
@@ -101,15 +104,16 @@
          if let Some(vehicle_uuid) = vehicle_uuid {
              write_root_vehicle(nbt, vehicle_uuid);
          }
+diff --git a/crates/pumpkin-core/src/net/java/play/interact.rs b/crates/pumpkin-core/src/net/java/play/interact.rs
 --- a/crates/pumpkin-core/src/net/java/play/interact.rs
 +++ b/crates/pumpkin-core/src/net/java/play/interact.rs
-@@ -109,8 +109,13 @@
+@@ -109,8 +109,13 @@ impl JavaClient {
                              let before = stack.clone();
                              let native_interaction =
                                  event.target.interact_with_hand(player, &mut stack, hand);
--                            let interacted = native_interaction
+-                            let mut interacted = native_interaction
 -                                .unwrap_or_else(|| event.target.interact(player, &mut stack));
-+                            let interacted = native_interaction.unwrap_or_else(|| {
++                            let mut interacted = native_interaction.unwrap_or_else(|| {
 +                                if let Some(hit) = interact.target_position {
 +                                    event.target.interact_at(player, &mut stack, hit)
 +                                } else {
@@ -118,4 +122,4 @@
 +                            });
                              let item_id = before.item.id;
                              if !interacted {
-                                 server
+                                 interacted = server

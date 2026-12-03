@@ -58,7 +58,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
 --- a/crates/pumpkin-core/src/command/commands/function.rs
 +++ b/crates/pumpkin-core/src/command/commands/function.rs
-@@ -28,6 +28,10 @@ static ERROR_UNKNOWN_FUNCTION: CommandErrorType<1> = CommandErrorType::new(
+@@ -29,6 +29,10 @@ static ERROR_UNKNOWN_FUNCTION: CommandErrorType<1> = CommandErrorType::new(
      translation::java::ARGUMENTS_FUNCTION_UNKNOWN,
      translation::java::ARGUMENTS_FUNCTION_UNKNOWN,
  );
@@ -67,9 +67,9 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
 +    translation::java::COMMANDS_FUNCTION_SCHEDULED_NO_FUNCTIONS,
 +);
 
- struct FunctionSuggestionProvider;
-
-@@ -72,6 +76,7 @@ impl CommandExecutor for FunctionExecutor {
+ static ERROR_CHAIN_LIMIT_EXCEEDED: LiteralCommandErrorType =
+     LiteralCommandErrorType::new("Maximum number of nested function calls reached");
+@@ -79,6 +83,7 @@ impl CommandExecutor for FunctionExecutor {
          let name_str = FunctionArgumentType::get(context, "name")?;
          let server = context.server();
          let arguments = self.arguments(context)?;
@@ -77,7 +77,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
          let result = server.datapack_manager.execute_function_with(
              server,
              &context.source,
-@@ -91,6 +96,9 @@ impl CommandExecutor for FunctionExecutor {
+@@ -98,6 +103,9 @@ impl CommandExecutor for FunctionExecutor {
          };
          let source = context.source.clone();
          let server = context.server().clone();
@@ -87,26 +87,28 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
          let returning = context.returning;
          CommandProgress::Waiting(Box::pin(async move {
              let result = server
-@@ -127,48 +135,70 @@ impl FunctionExecutor {
+@@ -134,52 +142,85 @@ impl FunctionExecutor {
      }
  }
 
 -fn report_result(
++/// Only the outermost call reports, or unwinding prints one line per level.
++/// A resumed function is nested through its source rather than the thread's chain.
++fn is_outermost_call(source: &CommandSource) -> bool {
++    !is_nested_function_call() && source.function_depth() == 0
++}
++
 +/// `FunctionCommand`: "Running function" is sent before the functions run.
 +fn announce(
      source: &CommandSource,
 +    server: &crate::server::Server,
      name_str: &str,
--    result: Result<(usize, Option<ReturnValue>), String>,
+-    result: Result<(usize, Option<ReturnValue>), FunctionRunError>,
 -) -> CommandOutcome {
--    let (executed_count, returned) = result.map_err(|error| {
--        if error.starts_with("Unknown function") {
--            ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
--        } else {
--            ERROR_INSTANTIATION.create_without_context(
--                TextComponent::text(name_str.to_owned()),
--                TextComponent::text(error),
--            )
+-    let (executed_count, returned) = match result {
+-        Ok(result) => result,
+-        Err(FunctionRunError::ChainLimitExceeded) => {
+-            return Err(ERROR_CHAIN_LIMIT_EXCEEDED.create_without_context());
 +) -> Result<(), CommandSyntaxError> {
 +    let ids = server
 +        .datapack_manager
@@ -120,7 +122,12 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
 +                )),
 +            );
          }
--    })?;
+-        Err(FunctionRunError::CommandChainLimitExceeded) => {
+-            return Err(ERROR_COMMAND_CHAIN_LIMIT_EXCEEDED.create_without_context());
+-        }
+-        Err(FunctionRunError::Unknown(_)) => {
+-            return Err(ERROR_UNKNOWN_FUNCTION
+-                .create_without_context(TextComponent::text(name_str.to_string())));
 +        [id] => TextComponent::translate_cross(
 +            translation::java::COMMANDS_FUNCTION_SCHEDULED_SINGLE,
 +            translation::java::COMMANDS_FUNCTION_SCHEDULED_SINGLE,
@@ -132,45 +139,56 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
 +            [TextComponent::text(ids.join(", "))],
 +        ),
 +    };
-+    source.send_feedback(message, true);
++    if is_outermost_call(source) {
++        source.send_feedback(message, true);
++    }
 +    Ok(())
 +}
-
--    if name_str.starts_with('#') {
--        source.send_feedback(
--            TextComponent::translate_cross(
--                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
--                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
--                [
--                    TextComponent::text(executed_count.to_string()),
--                    TextComponent::text(name_str.to_string()),
--                ],
--            ),
--            true,
--        );
-+fn function_error(name_str: &str, error: String) -> CommandSyntaxError {
-+    if error.starts_with("Unknown function") {
-+        ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
-     } else {
-+        ERROR_INSTANTIATION.create_without_context(
++
++fn function_error(name_str: &str, error: FunctionRunError) -> CommandSyntaxError {
++    match error {
++        FunctionRunError::ChainLimitExceeded => ERROR_CHAIN_LIMIT_EXCEEDED.create_without_context(),
++        FunctionRunError::CommandChainLimitExceeded => {
++            ERROR_COMMAND_CHAIN_LIMIT_EXCEEDED.create_without_context()
+         }
+-        Err(FunctionRunError::Instantiation(error)) => {
+-            return Err(ERROR_INSTANTIATION.create_without_context(
+-                TextComponent::text(name_str.to_owned()),
+-                TextComponent::text(error),
+-            ));
++        FunctionRunError::Unknown(_) => {
++            ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
+         }
+-    };
++        FunctionRunError::Instantiation(error) => ERROR_INSTANTIATION.create_without_context(
 +            TextComponent::text(name_str.to_owned()),
 +            TextComponent::text(error),
-+        )
++        ),
 +    }
 +}
-+
+
+-    // Only the outermost call reports a result, or unwinding prints one line per level.
+-    // A resumed function is nested through its source rather than the thread's chain.
+-    if !is_nested_function_call() && source.function_depth() == 0 {
+-        let success = if name_str.starts_with('#') {
+-            translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE
+-        } else {
+-            translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE
+-        };
 +fn report_result(
 +    source: &CommandSource,
 +    name_str: &str,
-+    result: Result<(usize, Option<ReturnValue>), String>,
++    result: Result<(usize, Option<ReturnValue>), FunctionRunError>,
 +) -> CommandOutcome {
 +    let (_, returned) = result.map_err(|error| function_error(name_str, error))?;
 +    // `FULL_CONTEXT_CALLBACKS.signalResult`, only when a function returned a value.
-+    if let Some(value) = returned {
++    if let Some(value) = returned
++        && is_outermost_call(source)
++    {
          source.send_feedback(
              TextComponent::translate_cross(
--                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
--                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
+-                success,
+-                success,
 +                translation::java::COMMANDS_FUNCTION_RESULT,
 +                translation::java::COMMANDS_FUNCTION_RESULT,
                  [
@@ -560,7 +578,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/item.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
 --- a/crates/pumpkin-core/src/command/context/command_source.rs
 +++ b/crates/pumpkin-core/src/command/context/command_source.rs
-@@ -74,6 +74,8 @@ impl CommandSource {
+@@ -77,6 +77,8 @@ impl CommandSource {
 
      pub(crate) fn for_function(&self) -> Self {
          let mut source = self.clone();
@@ -572,12 +590,12 @@ diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -1372,6 +1372,15 @@ impl DatapackManager {
+@@ -1744,6 +1744,15 @@ impl DatapackManager {
          Some(parsed)
      }
 
 +    /// The function ids `name` runs, in order: a function or the members of a function tag.
-+    pub(crate) fn function_ids(&self, name: &str) -> Result<Vec<String>, String> {
++    pub(crate) fn function_ids(&self, name: &str) -> Result<Vec<String>, FunctionRunError> {
 +        Ok(self
 +            .resolve_functions(name)?
 +            .into_iter()
@@ -585,9 +603,9 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +            .collect())
 +    }
 +
-     fn resolve_functions(&self, name: &str) -> Result<Vec<(String, Arc<[String]>)>, String> {
-         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
-             let tags = self
+     fn resolve_functions(
+         &self,
+         name: &str,
 diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpkin-core/src/world/loot/item_modifier.rs
 --- a/crates/pumpkin-core/src/world/loot/item_modifier.rs
 +++ b/crates/pumpkin-core/src/world/loot/item_modifier.rs
@@ -676,7 +694,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpki
 diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
 --- a/crates/pumpkin-core/src/world/loot/predicates.rs
 +++ b/crates/pumpkin-core/src/world/loot/predicates.rs
-@@ -297,6 +297,9 @@ fn match_type_specific(
+@@ -299,6 +299,9 @@ fn match_type_specific(
                  && obj
                      .get("looking_at")
                      .is_none_or(|look| matches_look_target(player, look, params))
@@ -686,7 +704,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-c
          }
          "lightning" => obj
              .get("blocks_set_on_fire")
-@@ -305,6 +308,25 @@ fn match_type_specific(
+@@ -307,6 +310,25 @@ fn match_type_specific(
      }
  }
 
@@ -715,7 +733,7 @@ diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
 --- a/crates/pumpkin-data/src/item_stack/mod.rs
 +++ b/crates/pumpkin-data/src/item_stack/mod.rs
-@@ -965,7 +965,10 @@ impl ItemStack {
+@@ -956,7 +956,10 @@ impl ItemStack {
                  tag.put(name.as_str(), NbtCompound::new());
              }
          }

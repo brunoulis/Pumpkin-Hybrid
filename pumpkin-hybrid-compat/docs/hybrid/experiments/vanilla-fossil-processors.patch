@@ -734,7 +734,7 @@ diff --git a/crates/pumpkin-data/src/generated/placed_features_generated.rs b/cr
 diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
 --- a/crates/pumpkin-data/src/generated/structures.rs
 +++ b/crates/pumpkin-data/src/generated/structures.rs
-@@ -1351,7 +1351,7 @@ impl Structure {
+@@ -1319,7 +1319,7 @@ impl Structure {
          terrain_adaptation: TerrainAdaptation::BeardThin,
          start_height: Some(HeightProvider::Uniform(UniformHeightProvider {
              min_inclusive: YOffset::Absolute(Absolute { absolute: 32i16 }),
@@ -841,7 +841,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/cr
              random,
              &placement_box,
          );
-@@ -160,39 +142,75 @@ fn count_empty_corners<T: GenerationCache>(chunk: &T, bounding_box: &BlockBox) -
+@@ -160,39 +142,79 @@ fn count_empty_corners<T: GenerationCache>(chunk: &T, bounding_box: &BlockBox) -
      empty_corners
  }
 
@@ -913,7 +913,8 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/cr
 +        placer.set_block_state(&pos, state);
 +    }
 +}
-+
+
+-        if let Some(state) = BlockStateResolver::resolve(palette_entry, rotation, Mirror::default())
 +/// The generation cache seen through the template processors' block access.
 +struct CachePlacer<'a, T>(&'a mut T);
 +
@@ -925,8 +926,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/cr
 +    fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
 +        self.0.set_block_state(pos, state);
 +    }
-
--        if let Some(state) = BlockStateResolver::resolve(palette_entry, rotation, Mirror::default())
++
 +    fn add_block_entity(&mut self, nbt: pumpkin_nbt::compound::NbtCompound) {
 +        if let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
          {
@@ -934,11 +934,15 @@ diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/cr
 +            self.0.add_block_entity(&Vector3::new(x, y, z), nbt);
          }
      }
++
++    fn get_height(&self, heightmap: pumpkin_util::HeightMap, x: i32, z: i32) -> Option<i32> {
++        Some(self.0.get_top_y(&heightmap, x, z))
++    }
  }
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
-@@ -111,7 +111,7 @@ pub enum ProcessorListRef {
+@@ -128,7 +128,7 @@ pub enum ProcessorListRef {
  }
 
  impl ProcessorListRef {
@@ -947,7 +951,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
          match self {
              Self::Named(name) => load_processor_list(name),
              Self::Inline(list) => Arc::clone(list),
-@@ -1046,9 +1046,7 @@ impl JigsawGenerator {
+@@ -1109,9 +1109,7 @@ impl JigsawGenerator {
              crate::generation::positions::chunk_pos::start_block_z(context.chunk_z),
          );
 
@@ -1096,7 +1100,7 @@ diff --git a/tools/pumpkin-codegen/src/placed_feature.rs b/tools/pumpkin-codegen
 diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
 --- a/tools/pumpkin-codegen/src/structures.rs
 +++ b/tools/pumpkin-codegen/src/structures.rs
-@@ -563,10 +563,10 @@ fn value_to_y_offset(v: &serde_json::Value) -> TokenStream {
+@@ -601,10 +601,10 @@ fn value_to_y_offset(v: &serde_json::Value) -> TokenStream {
          let val = abs.as_i64().unwrap_or(0) as i16;
          quote!(YOffset::Absolute(Absolute { absolute: #val }))
      } else if let Some(ab) = v.get("above_bottom") {

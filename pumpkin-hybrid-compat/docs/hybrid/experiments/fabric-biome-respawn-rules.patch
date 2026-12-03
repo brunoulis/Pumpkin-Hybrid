@@ -1,15 +1,15 @@
 diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/src/block/blocks/bed.rs
 --- a/crates/pumpkin-core/src/block/blocks/bed.rs
 +++ b/crates/pumpkin-core/src/block/blocks/bed.rs
-@@ -235,7 +235,9 @@
+@@ -237,7 +237,9 @@ impl BedBlock {
          };
 
-         // Explode if bed rule explodes (EnvironmentAttributes.BED_RULE)
+         // BedRule.destroyOnUse: BedBlock explodes
 -        let rule = world.dimension.bed_rule;
 +        let rule = world
 +            .environment_attributes()
 +            .get_value_bed_rule(&bed_head_pos);
-         if rule.explodes {
+         if rule.destroy_on_use {
              if let Some(message) = declared_bed_message(rule) {
                  player.send_system_message_raw(&message, true);
 diff --git a/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs b/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs
@@ -23,7 +23,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs b/crates/pum
  use pumpkin_data::item::Item;
  use pumpkin_data::sound::{Sound, SoundCategory};
  use pumpkin_data::{BlockState, translation};
-@@ -64,7 +65,10 @@
+@@ -64,7 +65,10 @@ impl BlockBehaviour for RespawnAnchorBlock {
              return BlockActionResult::Pass;
          }
 
@@ -32,13 +32,13 @@ diff --git a/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs b/crates/pum
 +            EnvironmentAttribute::GameplayRespawnAnchorWorks,
 +            args.position,
 +        ) {
-             args.world
-                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
-             let center_pos = args.position.to_centered_f64();
+             args.world.break_block(
+                 args.position,
+                 None,
 diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pumpkin-core/src/command/commands/fillbiome.rs
 --- a/crates/pumpkin-core/src/command/commands/fillbiome.rs
 +++ b/crates/pumpkin-core/src/command/commands/fillbiome.rs
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,7 @@ use pumpkin_util::PermissionLvl;
  use pumpkin_util::math::vector2::Vector2;
  use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
  use pumpkin_util::text::TextComponent;
@@ -46,7 +46,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pump
  use rustc_hash::FxHashMap;
 
  const DESCRIPTION: &str = "Changes biomes of an area.";
-@@ -73,7 +74,7 @@
+@@ -73,7 +74,7 @@ impl CommandExecutor for FillBiomeExecutor {
              None
          };
 
@@ -55,7 +55,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pump
              FxHashMap::default();
          for y in biome_min_y..=biome_max_y {
              for z in biome_min_z..=biome_max_z {
-@@ -81,11 +82,10 @@
+@@ -81,11 +82,10 @@ impl CommandExecutor for FillBiomeExecutor {
                      let chunk_pos = Vector2::new(x >> 2, z >> 2);
                      let rel_x = (x & 3) as usize;
                      let rel_z = (z & 3) as usize;
@@ -68,7 +68,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pump
                  }
              }
          }
-@@ -98,7 +98,11 @@
+@@ -98,7 +98,11 @@ impl CommandExecutor for FillBiomeExecutor {
              let result = world.level.read_chunk_sync(&chunk_pos, |chunk| {
                  let mut local_count = 0;
                  let mut modified = false;
@@ -81,7 +81,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pump
                      let section_index = rel_y / 4;
                      let scale_y = rel_y % 4;
                      if let Some(current_id) =
-@@ -116,7 +120,13 @@
+@@ -116,7 +120,13 @@ impl CommandExecutor for FillBiomeExecutor {
                          modified = true;
                      }
                  }
@@ -99,7 +99,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pump
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
-@@ -2398,8 +2398,15 @@
+@@ -2465,8 +2465,15 @@ impl Player {
              return None;
          }
 
@@ -115,7 +115,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
              let bed_props = BedProperties::from_state_id(state_id);
              let facing = bed_props.facing;
 
-@@ -2416,13 +2423,16 @@
+@@ -2483,13 +2490,16 @@ impl Player {
              return None;
          }
 
@@ -134,7 +134,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
                  return None;
              }
 
-@@ -8669,12 +8679,27 @@
+@@ -8972,12 +8982,27 @@ impl EntityBase for Player {
              );
          }
 
@@ -166,7 +166,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
              let pos = if let Some(pos_array) = respawn_compound.get_int_array("pos")
                  && pos_array.len() >= 3
              {
-@@ -8698,10 +8723,7 @@
+@@ -9001,10 +9026,7 @@ impl EntityBase for Player {
              nbt.get_int("SpawnY"),
              nbt.get_int("SpawnZ"),
          ) {
@@ -181,7 +181,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
 diff --git a/crates/pumpkin-core/src/world/environment.rs b/crates/pumpkin-core/src/world/environment.rs
 --- a/crates/pumpkin-core/src/world/environment.rs
 +++ b/crates/pumpkin-core/src/world/environment.rs
-@@ -235,8 +235,9 @@
+@@ -236,8 +236,9 @@ impl<'a> EnvironmentAttributes<'a> {
 
      /// Evaluates a `BedRule` environment attribute at a position.
      #[must_use]
@@ -196,7 +196,7 @@ diff --git a/crates/pumpkin-core/src/world/environment.rs b/crates/pumpkin-core/
 diff --git a/crates/pumpkin-data/Cargo.toml b/crates/pumpkin-data/Cargo.toml
 --- a/crates/pumpkin-data/Cargo.toml
 +++ b/crates/pumpkin-data/Cargo.toml
-@@ -164,7 +164,7 @@
+@@ -168,7 +168,7 @@ villager = ["item", "sound", "poi_type"]
  slot_ranges = []
 
  noise_parameter = []
@@ -208,7 +208,7 @@ diff --git a/crates/pumpkin-data/Cargo.toml b/crates/pumpkin-data/Cargo.toml
 diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
 --- a/crates/pumpkin-data/src/biome_registry.rs
 +++ b/crates/pumpkin-data/src/biome_registry.rs
-@@ -5,6 +5,8 @@
+@@ -5,6 +5,8 @@ use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
  use crate::{
      biome::{Biome, SpawnCosts, Spawner},
      carver::CarverConfig,
@@ -217,7 +217,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
      placed_feature::PlacedFeature,
  };
  use pumpkin_util::biome::Weather;
-@@ -16,6 +18,8 @@
+@@ -16,6 +18,8 @@ pub struct Registration {
      pub carvers: Vec<&'static CarverConfig>,
      pub network_data: Box<[u8]>,
      pub spawn_rules: Option<SpawnRules>,
@@ -226,7 +226,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
  }
 
  #[derive(Default)]
-@@ -74,6 +78,7 @@
+@@ -74,6 +78,7 @@ struct BiomeRegistry {
      ids: BTreeMap<&'static str, u8>,
      network: Vec<(String, Box<[u8]>)>,
      spawn_rules: BTreeMap<u8, SpawnRules>,
@@ -234,7 +234,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
  }
 
  // Vanilla biome ids are contiguous. Java's direct biome palette takes seven bits.
-@@ -120,6 +125,7 @@
+@@ -120,6 +125,7 @@ pub fn install_with_carver_overrides(
      let mut ids = BTreeMap::new();
      let mut network = Vec::with_capacity(registrations.len());
      let mut spawn_rules = BTreeMap::new();
@@ -242,7 +242,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
      for entry in registrations {
          let base = entry
              .name
-@@ -146,6 +152,15 @@
+@@ -146,6 +152,15 @@ pub fn install_with_carver_overrides(
              weather: entry.weather,
              features,
              carvers: entry.carvers.leak(),
@@ -258,7 +258,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
              ..Biome::THE_VOID
          };
          if base.is_some() {
-@@ -157,6 +172,9 @@
+@@ -157,6 +172,9 @@ pub fn install_with_carver_overrides(
          if let Some(rules) = entry.spawn_rules {
              spawn_rules.insert(id, rules);
          }
@@ -268,7 +268,7 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
          network.push((entry.name, entry.network_data));
      }
      let carver_overrides = (!builtin_carvers.is_empty() || !replacements.is_empty())
-@@ -169,6 +187,7 @@
+@@ -169,6 +187,7 @@ pub fn install_with_carver_overrides(
              ids,
              network,
              spawn_rules,
@@ -276,15 +276,15 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
          })
          .map_err(|_| "custom biome registry already installed")
  }
-@@ -224,6 +243,11 @@
+@@ -223,6 +242,11 @@ pub fn spawn_roster(biome_id: u8, category: usize) -> Option<&'static SpawnRoste
+         .as_ref()
  }
 
- #[must_use]
++#[must_use]
 +pub fn bed_rule(biome_id: u8) -> Option<BedRule> {
 +    CUSTOM.get()?.bed_rules.get(&biome_id).copied()
 +}
 +
-+#[must_use]
+ #[must_use]
  pub fn spawn_cost<'a>(biome: &'a Biome, name: &str) -> Option<&'a SpawnCosts> {
      CUSTOM
-         .get()

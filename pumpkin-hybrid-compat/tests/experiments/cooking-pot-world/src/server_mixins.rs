@@ -30,7 +30,7 @@ use pumpkin_core::{
     },
     entity::player::Player,
     plugin::{
-        BoxFuture, EventHandler,
+        BoxFuture, EventRwHandler,
         api::{
             Context, EventPriority, Plugin, PluginFuture,
             events::{
@@ -4130,13 +4130,13 @@ impl Plugin for CodeCommands {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, std::result::Result<(), String>> {
         Box::pin(async move {
             let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
-            context.register_event::<PlayerJoinEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
-            context.register_event::<ServerTickStartEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+            context.register_event_blocking::<PlayerJoinEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+            context.register_event_blocking::<ServerTickStartEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
             if neoforge::installed() {
-                context.register_event::<ServerTickEndEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
-                context.register_event::<PlayerLeaveEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
-                context.register_event::<PlayerRespawnEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
-                context.register_event::<BlockBreakEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+                context.register_event_blocking::<ServerTickEndEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+                context.register_event_blocking::<PlayerLeaveEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+                context.register_event_blocking::<PlayerRespawnEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
+                context.register_event_blocking::<BlockBreakEvent, _>(Arc::new(CodeEvents), EventPriority::Normal);
             }
             // `Commands`' constructor, where a mixin registers on its dispatcher and Fabric API
             // calls the `CommandRegistrationCallback`s with the dispatcher, the registries and
@@ -4206,8 +4206,8 @@ impl Plugin for CodeCommands {
 /// Fires Fabric's player and level tick events from Pumpkin's.
 struct CodeEvents;
 
-impl EventHandler<PlayerJoinEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerJoinEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerJoinEvent,
@@ -4220,8 +4220,8 @@ impl EventHandler<PlayerJoinEvent> for CodeEvents {
     }
 }
 
-impl EventHandler<ServerTickStartEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<ServerTickStartEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         server: &'a Arc<Server>,
         _event: &'a mut ServerTickStartEvent,
@@ -4236,8 +4236,8 @@ impl EventHandler<ServerTickStartEvent> for CodeEvents {
 }
 
 /// NeoForge's tick, player and block events from Pumpkin's.
-impl EventHandler<ServerTickEndEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         server: &'a Arc<Server>,
         _event: &'a mut ServerTickEndEvent,
@@ -4253,8 +4253,8 @@ impl EventHandler<ServerTickEndEvent> for CodeEvents {
     }
 }
 
-impl EventHandler<PlayerLeaveEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerLeaveEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerLeaveEvent,
@@ -4263,8 +4263,8 @@ impl EventHandler<PlayerLeaveEvent> for CodeEvents {
     }
 }
 
-impl EventHandler<PlayerRespawnEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerRespawnEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerRespawnEvent,
@@ -4273,8 +4273,8 @@ impl EventHandler<PlayerRespawnEvent> for CodeEvents {
     }
 }
 
-impl EventHandler<BlockBreakEvent> for CodeEvents {
-    fn handle_blocking<'a>(
+impl EventRwHandler<BlockBreakEvent> for CodeEvents {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut BlockBreakEvent,

@@ -29,7 +29,7 @@ use pumpkin_world::generation::{
     structure::template::{
         BlockPlacer, BlockStateResolver, FinalBlock, StructureProcessor, get_block_entity_id,
         get_template, load_processor_list,
-        processor::{HeightmapType, IgnoredBlock},
+        processor::IgnoredBlock,
     },
 };
 
@@ -383,16 +383,8 @@ impl BlockPlacer for WorldPlacer<'_> {
             self.0.add_block_entity(&Vector3::new(x, y, z), nbt);
         }
     }
-    fn height(&self, heightmap: HeightmapType, x: i32, z: i32) -> Option<i32> {
-        let map = match heightmap {
-            HeightmapType::WorldSurfaceWg => HeightMap::WorldSurfaceWg,
-            HeightmapType::WorldSurface => HeightMap::WorldSurface,
-            HeightmapType::OceanFloorWg => HeightMap::OceanFloorWg,
-            HeightmapType::OceanFloor => HeightMap::OceanFloor,
-            HeightmapType::MotionBlocking => HeightMap::MotionBlocking,
-            HeightmapType::MotionBlockingNoLeaves => HeightMap::MotionBlockingNoLeaves,
-        };
-        Some(self.0.top_y(&map, x, z))
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(self.0.top_y(&heightmap, x, z))
     }
     fn biome_at(&self, pos: &Vector3<i32>) -> Option<u8> {
         Some(self.0.biome(pos).id)

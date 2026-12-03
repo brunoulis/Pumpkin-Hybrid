@@ -1,50 +1,7 @@
-diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
---- a/crates/pumpkin-core/src/world/mod.rs
-+++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -21,6 +21,7 @@
- use tracing::{debug, error, info, warn};
-
- mod active_chunks;
-+pub mod block_tick_extension;
- pub mod brightness;
- pub mod chunker;
- mod entity_index;
-@@ -802,6 +803,11 @@
-                 self.level.chunks_with_scheduled_ticks.insert(pos);
-             }
-             self.migrate_pending_block_entities(pos);
-+            if let Some(extension) = block_tick_extension::get()
-+                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
-+            {
-+                extension.chunk_activated(self, &chunk);
-+            }
-         }
-
-         self.spawn_state.store(Arc::new(SpawnState::new(
-@@ -1929,6 +1935,9 @@
-
-         let t_chunks = std::time::Instant::now();
-         self.tick_chunks();
-+        if let Some(extension) = block_tick_extension::get() {
-+            extension.tick(self, server);
-+        }
-         let chunk_elapsed = t_chunks.elapsed();
-
-         let players = self.players.load();
-@@ -6217,6 +6226,9 @@
-         let old_block = Block::from_state_id(replaced_block_state_id);
-         let new_block = Block::from_state_id(block_state_id);
-         let is_new_block = old_block != new_block;
-+        if is_new_block && let Some(extension) = block_tick_extension::get() {
-+            extension.block_changed(self, *position, old_block.id, new_block.id);
-+        }
-         let block_moved = flags.contains(BlockFlags::MOVED);
-
-         if is_new_block
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
 --- a/crates/pumpkin-core/src/server/mod.rs
 +++ b/crates/pumpkin-core/src/server/mod.rs
-@@ -991,7 +991,7 @@
+@@ -1166,7 +1166,7 @@ impl Server {
      }
 
      /// Starts a command in the caller's phase and resumes it on the server tick if it waits.
@@ -87,3 +44,46 @@ new file mode 100644
 +pub(super) fn get() -> Option<&'static dyn BlockTickExtension> {
 +    EXTENSION.get().map(Box::as_ref)
 +}
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -22,6 +22,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
+ use tracing::{debug, error, info, trace, warn};
+
+ mod active_chunks;
++pub mod block_tick_extension;
+ pub mod brightness;
+ pub mod chunker;
+ mod entity_index;
+@@ -789,6 +790,11 @@ impl World {
+                 self.level.chunks_with_scheduled_ticks.insert(pos);
+             }
+             self.migrate_pending_block_entities(pos);
++            if let Some(extension) = block_tick_extension::get()
++                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
++            {
++                extension.chunk_activated(self, &chunk);
++            }
+         }
+
+         for pos in forced_chunks {
+@@ -1982,6 +1988,9 @@ impl World {
+
+         let t_chunks = std::time::Instant::now();
+         self.tick_chunks();
++        if let Some(extension) = block_tick_extension::get() {
++            extension.tick(self, server);
++        }
+         let chunk_elapsed = t_chunks.elapsed();
+
+         let players = self.players.load();
+@@ -6412,6 +6421,9 @@ impl World {
+         let old_block = Block::from_state_id(replaced_block_state_id);
+         let new_block = Block::from_state_id(block_state_id);
+         let is_new_block = old_block != new_block;
++        if is_new_block && let Some(extension) = block_tick_extension::get() {
++            extension.block_changed(self, *position, old_block.id, new_block.id);
++        }
+         let block_moved = flags.contains(BlockFlags::MOVED);
+
+         if is_new_block

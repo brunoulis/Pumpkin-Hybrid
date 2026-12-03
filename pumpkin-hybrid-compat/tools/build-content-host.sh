@@ -10,7 +10,7 @@ tool_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(git -C "$tool_dir" rev-parse --show-toplevel)
 source_revision=$(git -C "$repo" rev-parse HEAD)
 checkout=$(realpath -m -- "$1")
-upstream=a49be4bee2113e4cf812de3117c61bc3e9d06d3f
+upstream=554e72167765108b7bdeac70b96b36148a6d943e
 compat="$checkout/pumpkin-hybrid-compat"
 fixture="$compat/tests/experiments/cooking-pot-world"
 target=$(realpath -m -- "${CARGO_TARGET_DIR:-$fixture/target}")
@@ -93,7 +93,6 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-furnace-recipes
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-campfire-recipes.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-styled-advancements.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-cooking-recipe-order.patch"
-git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-recipe-ingredient-matching.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-stonecutting-recipes.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-structure-advancements.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-position-advancements.patch"
@@ -158,7 +157,6 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-template-item
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-recipe-display-projection.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-mannequin-metadata.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-unloaded-chunk-biome.patch"
-git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-effect-amplifier-overflow.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-execute-data-count.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-biome-height-clamp.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-synchronous-dimension-teleport.patch"
@@ -196,7 +194,6 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-enchantment-con
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-enchantment-active-check.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-enchantment-entity-scores.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-environment-attribute-check.patch"
-git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-villager-persistence.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-villager-trade-selection.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-villager-trade-modifiers.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-villager-trade-data.patch"

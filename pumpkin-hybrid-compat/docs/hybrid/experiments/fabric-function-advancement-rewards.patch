@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpkin-core/src/entity/player/advancement.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement.rs
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ pub mod predicate;
  pub mod trigger;
  mod visibility_evaluator;
 
@@ -9,7 +9,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpk
  use crate::data::advancement_data::AdvancementManager;
  use crate::entity::EntityBase;
  use crate::entity::player::Player;
-@@ -9,7 +10,9 @@
+@@ -9,7 +10,9 @@ use indexmap::IndexMap;
  use pumpkin_data::advancement_data::{
      AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
  };
@@ -20,7 +20,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpk
  use pumpkin_data::{Advancement, translation};
  use pumpkin_protocol::bedrock::server::text::SText;
  use pumpkin_protocol::java::client::play::{
-@@ -28,6 +31,41 @@
+@@ -28,6 +31,41 @@ use std::time::{SystemTime, UNIX_EPOCH};
  use tracing::{error, warn};
  use uuid::Uuid;
 
@@ -62,8 +62,8 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpk
  #[derive(Clone, Serialize, Deserialize, Debug, Default)]
  pub struct CriterionProgress(pub Option<SystemTime>);
 
-@@ -638,6 +676,7 @@
-             server.plugin_manager.fire_blocking(&server, &mut event);
+@@ -638,6 +676,7 @@ impl PlayerAdvancement {
+             server.plugin_manager.fire_blocking(&server, event);
          }
          Self::grant_reward(player, advancement.reward);
 +        run_reward_function(player, &advancement.id);
@@ -73,7 +73,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpk
 diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
 --- a/crates/pumpkin-data/src/advancement_data.rs
 +++ b/crates/pumpkin-data/src/advancement_data.rs
-@@ -494,10 +494,25 @@
+@@ -510,10 +510,25 @@ impl AdvancementRequirement {
  }
  pub trait Criterion {}
 
@@ -101,7 +101,7 @@ diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/s
  }
 
  pub fn find_advancement(id: &str) -> Option<&'static Advancement> {
-@@ -509,7 +524,14 @@
+@@ -525,7 +540,14 @@ pub fn find_advancement(id: &str) -> Option<&'static Advancement> {
  /// Installs additional advancement nodes before players create their listeners.
  pub fn install_advancements(
      mut additions: BTreeMap<Identifier, Advancement>,
@@ -116,7 +116,7 @@ diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/s
      if additions.is_empty() {
          return Ok(());
      }
-@@ -577,6 +599,9 @@
+@@ -593,6 +615,9 @@ pub fn install_advancements(
          }
      }
      INSTALLED_ADVANCEMENTS

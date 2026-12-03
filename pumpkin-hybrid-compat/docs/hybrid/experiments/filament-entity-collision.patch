@@ -1,9 +1,9 @@
 diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
 --- a/crates/pumpkin-core/src/entity/mod.rs
 +++ b/crates/pumpkin-core/src/entity/mod.rs
-@@ -5696,11 +5696,12 @@
-         passengers.push(passenger);
-         let link_type = if passengers.len() == 1 { 1 } else { 2 };
+@@ -5981,11 +5981,12 @@ impl Entity {
+             .is_some_and(|p| p.get_entity().entity_id == passenger_entity_id);
+         let link_type = if is_controlling { 1 } else { 2 };
 
 -        let passenger_ids: Vec<VarInt> = passengers
 +        let mut passenger_ids: Vec<VarInt> = passengers
@@ -13,11 +13,11 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
          drop(passengers);
 +        self.append_projected_passengers(&mut passenger_ids);
 
-         let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
-             link: pumpkin_protocol::bedrock::client::common::ActorLink {
-@@ -5781,11 +5782,12 @@
-                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-         }
+         position_rider(vehicle.as_ref(), passenger.as_ref());
+
+@@ -6109,11 +6110,12 @@ impl Entity {
+             });
+         let is_last_passenger = passengers.is_empty();
 
 -        let passenger_ids: Vec<VarInt> = passengers
 +        let mut passenger_ids: Vec<VarInt> = passengers
@@ -29,25 +29,25 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
 
          let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
              link: pumpkin_protocol::bedrock::client::common::ActorLink {
-@@ -5841,7 +5843,7 @@
+@@ -6171,7 +6173,7 @@ impl Entity {
              return;
          }
 
--        let (removed_passenger, passenger_ids) = {
-+        let (removed_passenger, mut passenger_ids) = {
+-        let (removed_passenger, passenger_ids, is_last_passenger) = {
++        let (removed_passenger, mut passenger_ids, is_last_passenger) = {
              let mut passengers = self
                  .passengers
                  .lock()
-@@ -5865,6 +5867,7 @@
+@@ -6197,6 +6199,7 @@ impl Entity {
                  .collect();
-             (removed_passenger, passenger_ids)
+             (removed_passenger, passenger_ids, is_last_passenger)
          };
 +        self.append_projected_passengers(&mut passenger_ids);
 
          let chunk_pos = self.chunk_pos.load();
 
-@@ -6161,6 +6164,18 @@
-         }
+@@ -6368,6 +6371,18 @@ impl Entity {
+             .map_or(target, |free| free.add_raw(0.0, -half_height, 0.0))
      }
 
 +    fn append_projected_passengers(&self, passenger_ids: &mut Vec<VarInt>) {
@@ -68,7 +68,7 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
 diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-core/src/world/entity_tracker.rs
 --- a/crates/pumpkin-core/src/world/entity_tracker.rs
 +++ b/crates/pumpkin-core/src/world/entity_tracker.rs
-@@ -78,11 +78,23 @@
+@@ -78,13 +78,25 @@ struct PlayerViewSnapshot<'a> {
  /// Client-only entities paired and removed alongside an owning entity.
  pub trait JavaEntityProjection: Send + Sync {
      fn part_ids(&self) -> std::ops::Range<i32>;
@@ -82,8 +82,8 @@ diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-co
      }
      fn spawn(&self, owner: &Entity, client: &JavaClient);
      fn sync(&self, owner: &Entity, tracked: &TrackedEntity, world: &World);
-+}
-+
+ }
+
 +pub(crate) fn projected_passengers(
 +    entity: &dyn EntityBase,
 +) -> impl Iterator<Item = VarInt> + Clone {
@@ -91,10 +91,12 @@ diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-co
 +        .java_projection()
 +        .map_or(0..0, JavaEntityProjection::passenger_ids)
 +        .map(VarInt)
- }
-
++}
++
  pub struct TrackedEntity {
-@@ -851,15 +863,30 @@
+     pub entity: Arc<dyn EntityBase>,
+     pub entity_id: i32,
+@@ -864,15 +876,30 @@ impl TrackedEntity {
              }
          }
 
@@ -127,7 +129,7 @@ diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-co
                      let packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
                      if let Ok(data) = client.serialize_packet(&packet) {
                          client.try_enqueue_packet(data);
-@@ -894,7 +921,10 @@
+@@ -908,7 +935,10 @@ impl TrackedEntity {
                      let passenger_ids: Vec<VarInt> = vehicle_passengers
                          .iter()
                          .map(|p| VarInt(p.get_entity().entity_id))
@@ -138,7 +140,7 @@ diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-co
                      let packet =
                          CSetPassengers::new(VarInt(vehicle.get_entity().entity_id), &passenger_ids);
                      if let Ok(data) = client.serialize_packet(&packet) {
-@@ -1233,11 +1263,10 @@
+@@ -1250,11 +1280,10 @@ impl EntityTracker {
              update_interval,
              track_deltas,
          ));
@@ -154,7 +156,7 @@ diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-co
          }
          self.entity_map.insert(entity_id, tracked.clone());
 
-@@ -1306,12 +1335,10 @@
+@@ -1323,12 +1352,10 @@ impl EntityTracker {
 
      fn untrack_entity(&self, entity_id: i32, world: &World) {
          if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {

@@ -94,7 +94,7 @@ diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-comm
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -172,6 +172,51 @@ pub struct DatapackManager {
+@@ -198,6 +198,51 @@ pub struct DatapackManager {
      item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
      slot_sources: RwLock<HashMap<String, serde_json::Value>>,
      tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
@@ -146,7 +146,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
  }
 
  fn share_function_bodies(
-@@ -219,6 +264,7 @@ impl DatapackManager {
+@@ -345,6 +390,7 @@ impl DatapackManager {
              item_modifiers: RwLock::new(HashMap::new()),
              slot_sources: RwLock::new(HashMap::new()),
              tags: RwLock::new(HashMap::new()),
@@ -154,45 +154,71 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
          }
      }
 
-@@ -1232,6 +1278,7 @@ impl DatapackManager {
-         let mut executed = 0;
-         let mut returned: Option<ReturnValue> = None;
-         for (id, lines) in functions {
+@@ -1590,6 +1636,7 @@ impl DatapackManager {
+             if !resumable && let Some(error) = Self::boundary_limit() {
+                 return Err(error);
+             }
 +            let parsed = self.parsed_function(server, source, &id, &lines);
              let mut body = FunctionBody::prepare(&id, lines, arguments, |line| {
                  let dispatcher = server.command_dispatcher.load();
                  let parsed = dispatcher.parse_input(line, source);
-@@ -1246,8 +1293,24 @@ impl DatapackManager {
-                 Ok(())
+@@ -1607,16 +1654,22 @@ impl DatapackManager {
              })?;
+             body.budgeted = !resumable;
              let call_source = source.for_function();
 -            while let Some(line) = body.next_line() {
--                if resumable {
 +            loop {
 +                let index = body.next_line;
 +                let Some(line) = body.next_line() else {
 +                    break;
 +                };
++                if resumable && !call_source.count_function_command() {
++                    return Err(FunctionRunError::CommandChainLimitExceeded);
++                }
 +                let chain = parsed
 +                    .as_ref()
 +                    .and_then(|parsed| parsed.chains[index].as_ref());
-+                if let (Some(chain), Some(parsed)) = (chain, &parsed) {
-+                    if resumable {
-+                        parsed
-+                            .dispatcher
-+                            .handle_resumable_chain(chain, &call_source, line)
-+                            .await;
-+                    } else {
-+                        parsed.dispatcher.handle_chain(chain, &call_source, line);
-+                    }
-+                } else if resumable {
+                 if resumable {
+-                    if !call_source.count_function_command() {
+-                        return Err(FunctionRunError::CommandChainLimitExceeded);
+-                    }
+-                    server
+-                        .command_dispatcher
+-                        .load_full()
+-                        .handle_resumable_command(&call_source, line)
+-                        .await;
++                    let parsed = parsed.as_ref().zip(chain);
++                    Self::resumable_line(server, parsed, &call_source, line).await;
++                } else if let (Some(chain), Some(parsed)) = (chain, &parsed) {
++                    parsed.dispatcher.handle_chain(chain, &call_source, line);
+                 } else {
                      server
                          .command_dispatcher
-                         .load_full()
-@@ -1280,6 +1343,35 @@ impl DatapackManager {
+@@ -1652,6 +1705,56 @@ impl DatapackManager {
          Ok((executed, returned))
      }
 
++    /// One line of a resumable function, built outside `run_function`'s frame: synchronous
++    /// nested functions recurse through that frame and would otherwise reserve this future's
++    /// stack at every level.
++    #[inline(never)]
++    fn resumable_line<'a>(
++        server: &'a Arc<Server>,
++        parsed: Option<(&'a Arc<ParsedFunction>, &'a Chain)>,
++        source: &'a CommandSource,
++        line: &'a str,
++    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
++        match parsed {
++            Some((parsed, chain)) => {
++                Box::pin(parsed.dispatcher.handle_resumable_chain(chain, source, line))
++            }
++            None => {
++                let dispatcher = server.command_dispatcher.load_full();
++                Box::pin(async move { dispatcher.handle_resumable_command(source, line).await })
++            }
++        }
++    }
++
 +    /// Returns the parsed lines of a function run from the console. Other callers keep parsing
 +    /// every line, because a player's permissions decide which commands parse.
 +    fn parsed_function(
@@ -222,6 +248,6 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +        Some(parsed)
 +    }
 +
-     fn resolve_functions(&self, name: &str) -> Result<Vec<(String, Arc<[String]>)>, String> {
-         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
-             let tags = self
+     fn resolve_functions(
+         &self,
+         name: &str,

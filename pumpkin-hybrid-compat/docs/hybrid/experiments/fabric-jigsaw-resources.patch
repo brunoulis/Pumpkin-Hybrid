@@ -1,5 +1,4 @@
 diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
-index f1ed759..b7e9815 100644
 --- a/crates/pumpkin-core/src/command/commands/place.rs
 +++ b/crates/pumpkin-core/src/command/commands/place.rs
 @@ -718,9 +718,14 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
@@ -19,10 +18,9 @@ index f1ed759..b7e9815 100644
                              },
                              &["minecraft:village/plains/houses"],
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
-index 94624ab..9139c3f 100644
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -86,6 +86,12 @@ pub struct BuiltinDatapack {
+@@ -94,6 +94,12 @@ pub struct BuiltinDatapack {
      pub function_tags: HashMap<String, Vec<String>>,
      pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
      pub structure_templates: HashMap<String, Arc<[u8]>>,
@@ -34,8 +32,8 @@ index 94624ab..9139c3f 100644
 +    >,
  }
 
- thread_local! {
-@@ -181,6 +187,16 @@ impl DatapackManager {
+ pub struct DatapackManager {
+@@ -287,6 +293,16 @@ impl DatapackManager {
          for (id, bytes) in &self.builtin.structure_templates {
              templates.register_template(id, Arc::clone(bytes));
          }
@@ -53,10 +51,9 @@ index 94624ab..9139c3f 100644
          let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
          let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
-index ecff7f8..4097a77 100644
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
-@@ -66,6 +66,10 @@ pub fn register_dynamic_template_pool_json(
+@@ -82,6 +82,10 @@ pub fn register_dynamic_template_pool_json(
      Ok(pool)
  }
 
@@ -67,11 +64,28 @@ index ecff7f8..4097a77 100644
  /// Clears all dynamically registered template pools (e.g. during datapack reload).
  pub fn clear_dynamic_template_pools() {
      DYNAMIC_POOLS.clear();
+@@ -531,6 +535,17 @@ impl PoolElement {
+ }
+
+ impl TemplatePool {
++    /// A pool a host built itself, as a mod's `StructureTemplatePool`.
++    #[must_use]
++    pub fn new(id: String, fallback: String, elements: Vec<Arc<PoolElement>>) -> Self {
++        Self {
++            id,
++            fallback,
++            elements,
++            max_size: OnceLock::new(),
++        }
++    }
++
+     /// The pool's weighted elements, read-only since `get_max_size` caches a value from them.
+     #[must_use]
+     pub fn elements(&self) -> &[Arc<PoolElement>] {
 diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
-index 90c1f72..ef544ba 100644
 --- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
-@@ -1205,12 +1205,15 @@ pub fn register_dynamic_processor_list(
+@@ -1193,12 +1193,15 @@ pub fn register_dynamic_processor_list(
          .into_iter()
          .filter_map(convert_raw_processor)
          .collect::<Arc<[_]>>();

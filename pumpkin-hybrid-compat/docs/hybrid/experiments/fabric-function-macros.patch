@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-core/src/command/commands/data.rs
 --- a/crates/pumpkin-core/src/command/commands/data.rs
 +++ b/crates/pumpkin-core/src/command/commands/data.rs
-@@ -827,7 +827,7 @@
+@@ -827,7 +827,7 @@ impl CommandExecutor for ModifyExecutor {
 
  // ---------------- REGISTRATION ----------------
 
@@ -28,9 +28,9 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
 +use crate::command::argument_types::nbt::{EXPECTED_COMPOUND_ERROR_TYPE, NbtCompoundArgumentType};
 +use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
  use crate::command::context::command_context::CommandContext;
- use crate::command::errors::error_types::CommandErrorType;
+ use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
  use crate::command::node::dispatcher::CommandDispatcher;
-@@ -37,21 +42,55 @@
+@@ -44,30 +49,65 @@ impl SuggestionProvider for FunctionSuggestionProvider {
      }
  }
 
@@ -53,13 +53,14 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
          let name_str = FunctionArgumentType::get(context, "name")?;
          let server = context.server();
 
--        let Ok(executed_count) =
--            server
+-        let executed_count =
+-            match server
 -                .datapack_manager
 -                .execute_function(server, &context.source, name_str)
--        else {
--            return Err(ERROR_UNKNOWN_FUNCTION
--                .create_without_context(TextComponent::text(name_str.to_string())));
+-            {
+-                Ok(executed_count) => executed_count,
+-                Err(FunctionRunError::ChainLimitExceeded) => {
+-                    return Err(ERROR_CHAIN_LIMIT_EXCEEDED.create_without_context());
 +        let arguments = match self.0 {
 +            Arguments::None => None,
 +            Arguments::Inline => Some(context.get_argument::<NbtCompound>("arguments")?.clone()),
@@ -74,27 +75,45 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
 +                    Some(compound)
 +                } else {
 +                    Some(accessor.get_data()?)
-+                }
+                 }
+-                Err(FunctionRunError::CommandChainLimitExceeded) => {
+-                    return Err(ERROR_COMMAND_CHAIN_LIMIT_EXCEEDED.create_without_context());
+-                }
+-                Err(FunctionRunError::Unknown(_)) => {
+-                    return Err(ERROR_UNKNOWN_FUNCTION
+-                        .create_without_context(TextComponent::text(name_str.to_string())));
+-                }
+-            };
 +            }
-         };
-+        let executed_count = server
-+            .datapack_manager
-+            .execute_function_with(server, &context.source, name_str, arguments.as_ref())
-+            .map_err(|error| {
-+                if error.starts_with("Unknown function") {
-+                    ERROR_UNKNOWN_FUNCTION
-+                        .create_without_context(TextComponent::text(name_str.to_owned()))
-+                } else {
-+                    ERROR_INSTANTIATION.create_without_context(
-+                        TextComponent::text(name_str.to_owned()),
-+                        TextComponent::text(error),
-+                    )
-+                }
-+            })?;
++        };
++        let executed_count = match server.datapack_manager.execute_function_with(
++            server,
++            &context.source,
++            name_str,
++            arguments.as_ref(),
++        ) {
++            Ok(executed_count) => executed_count,
++            Err(FunctionRunError::ChainLimitExceeded) => {
++                return Err(ERROR_CHAIN_LIMIT_EXCEEDED.create_without_context());
++            }
++            Err(FunctionRunError::CommandChainLimitExceeded) => {
++                return Err(ERROR_COMMAND_CHAIN_LIMIT_EXCEEDED.create_without_context());
++            }
++            Err(FunctionRunError::Unknown(_)) => {
++                return Err(ERROR_UNKNOWN_FUNCTION
++                    .create_without_context(TextComponent::text(name_str.to_string())));
++            }
++            Err(FunctionRunError::Instantiation(error)) => {
++                return Err(ERROR_INSTANTIATION.create_without_context(
++                    TextComponent::text(name_str.to_owned()),
++                    TextComponent::text(error),
++                ));
++            }
++        };
 
-         if name_str.starts_with('#') {
-             context.source.send_feedback(
-@@ -90,11 +129,33 @@
+         // Only the outermost call reports a result, or unwinding prints one line per level.
+         if !is_nested_function_call() {
+@@ -100,11 +140,33 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
          PermissionDefault::Op(PermissionLvl::Two),
      ));
 
@@ -131,7 +150,6 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
  }
 diff --git a/crates/pumpkin-core/src/data/datapack/function_macro.rs b/crates/pumpkin-core/src/data/datapack/function_macro.rs
 new file mode 100644
-index 000000000..7623942f3
 --- /dev/null
 +++ b/crates/pumpkin-core/src/data/datapack/function_macro.rs
 @@ -0,0 +1,90 @@
@@ -228,7 +246,7 @@ index 000000000..7623942f3
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs
 +++ b/crates/pumpkin-core/src/data/datapack/mod.rs
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@ mod dimension_type;
  pub mod dynamic_registry_loader;
  pub mod dynamic_registry_manager;
  pub mod function_loader;
@@ -236,26 +254,54 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
  pub mod item_modifier_loader;
  pub mod item_tag_loader;
  pub mod loot_table_loader;
-@@ -1062,17 +1063,47 @@
+@@ -151,12 +152,14 @@ pub enum FunctionRunError {
+     ChainLimitExceeded,
+     /// The command chain dispatched [`MAX_FUNCTION_CHAIN_COMMANDS`] commands.
+     CommandChainLimitExceeded,
++    /// A macro line could not be expanded into a valid command.
++    Instantiation(String),
+ }
+
+ impl fmt::Display for FunctionRunError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+-            Self::Unknown(reason) => f.write_str(reason),
++            Self::Unknown(reason) | Self::Instantiation(reason) => f.write_str(reason),
+             Self::ChainLimitExceeded => write!(
+                 f,
+                 "Maximum number of nested function calls reached ({MAX_FUNCTION_CHAIN_DEPTH})"
+@@ -1372,28 +1375,60 @@ impl DatapackManager {
+         names
+     }
+
+-    /// Runs every line of a function or function tag; also the single place chains are bounded.
+     pub fn execute_function(
+         &self,
+         server: &Arc<Server>,
          source: &CommandSource,
          name: &str,
-     ) -> Result<usize, String> {
--        self.visit_function_lines(name, |line| {
--            server
--                .command_dispatcher
--                .load()
--                .handle_command(source, line);
--        })
++    ) -> Result<usize, FunctionRunError> {
 +        self.execute_function_with(server, source, name, None)
 +    }
 +
++    /// Runs every line of a function or function tag; also the single place chains are bounded.
 +    pub fn execute_function_with(
 +        &self,
 +        server: &Arc<Server>,
 +        source: &CommandSource,
 +        name: &str,
 +        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
-+    ) -> Result<usize, String> {
+     ) -> Result<usize, FunctionRunError> {
+         let Ok(_guard) = FunctionChainGuard::enter() else {
+             return Err(FunctionRunError::ChainLimitExceeded);
+         };
+
+-        self.visit_function_lines(name, |line| {
+-            server
+-                .command_dispatcher
+-                .load()
+-                .handle_command(source, line);
+-        })
 +        self.visit_function_lines(
 +            name,
 +            arguments,
@@ -269,7 +315,9 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 +                    )
 +                    .is_none()
 +                {
-+                    return Err(format!("Invalid macro command: {line}"));
++                    return Err(FunctionRunError::Instantiation(format!(
++                        "Invalid macro command: {line}"
++                    )));
 +                }
 +                Ok(())
 +            },
@@ -286,11 +334,11 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
          &self,
          name: &str,
 +        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
-+        mut validate: impl FnMut(&str) -> Result<(), String>,
++        mut validate: impl FnMut(&str) -> Result<(), FunctionRunError>,
          mut visit: impl FnMut(&str),
-     ) -> Result<usize, String> {
-         let _call = FUNCTION_DEPTH.with(|depth| {
-@@ -1108,15 +1139,32 @@
+     ) -> Result<usize, FunctionRunError> {
+         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
+@@ -1426,24 +1461,42 @@ impl DatapackManager {
                      }
                      continue;
                  };
@@ -302,32 +350,60 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 
          let mut total_executed = 0;
 -        for lines in functions {
--            for line in lines.iter() {
--                visit(line);
 +        for (id, lines) in functions {
+             if let Some(error) = Self::boundary_limit() {
+                 return Err(error);
+             }
+-            for line in lines.iter() {
 +            let mut expanded = Vec::new();
 +            for (index, line) in lines.iter().enumerate() {
 +                let Some(template) = line.strip_prefix('$') else {
 +                    continue;
 +                };
-+                let args =
-+                    arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
++                let args = arguments.ok_or_else(|| {
++                    FunctionRunError::Instantiation(format!("Missing arguments to function {id}"))
++                })?;
 +                let command = function_macro::expand(template, args)
-+                    .map_err(|error| format!("{id}: {error}"))?;
++                    .map_err(|error| FunctionRunError::Instantiation(format!("{id}: {error}")))?;
 +                validate(&command)?;
 +                expanded.push((index, command));
 +            }
 +            let mut expanded = expanded.iter().peekable();
 +            for (index, line) in lines.iter().enumerate() {
+                 if let Some(error) = Self::boundary_limit() {
+                     return Err(error);
+                 }
+                 if !FunctionChainGuard::count_command() {
+                     return Err(FunctionRunError::CommandChainLimitExceeded);
+                 }
+-                visit(line);
 +                if expanded.peek().is_some_and(|(at, _)| *at == index) {
 +                    visit(&expanded.next().expect("expanded command").1);
 +                } else {
 +                    visit(line);
 +                }
                  total_executed += 1;
-             }
-         }
-@@ -2178,14 +2226,19 @@
+                 if let Some(error) = Self::boundary_limit() {
+                     return Err(error);
+@@ -2868,7 +2921,7 @@ mod tests {
+             let _guard = FunctionChainGuard::enter().expect("chain must start");
+             let mut visited = 0;
+             let error = manager
+-                .visit_function_lines("test:wide", |_| visited += 1)
++                .visit_function_lines("test:wide", None, |_| Ok(()), |_| visited += 1)
+                 .expect_err("the budget must stop the chain with an error, not ok");
+             assert_eq!(error, FunctionRunError::CommandChainLimitExceeded);
+             assert_eq!(visited, MAX_FUNCTION_CHAIN_COMMANDS);
+@@ -2878,7 +2931,7 @@ mod tests {
+             let _guard = FunctionChainGuard::enter().expect("next chain must start");
+             let mut visited = 0;
+             let error = manager
+-                .visit_function_lines("test:wide", |_| visited += 1)
++                .visit_function_lines("test:wide", None, |_| Ok(()), |_| visited += 1)
+                 .expect_err("the budget must stop the chain with an error, not ok");
+             assert_eq!(error, FunctionRunError::CommandChainLimitExceeded);
+             assert_eq!(visited, MAX_FUNCTION_CHAIN_COMMANDS);
+@@ -2920,14 +2973,19 @@ mod tests {
 
          let mut visited = Vec::new();
          let executed = manager
@@ -355,7 +431,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
              .expect("execute function lines");
 
          assert_eq!(executed, 2);
-@@ -2214,20 +2267,25 @@
+@@ -2956,20 +3014,25 @@ mod tests {
 
          let mut visited = Vec::new();
          let executed = manager
@@ -375,12 +451,12 @@ diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/
 -                .visit_function_lines("test:missing", |_| {})
 +                .visit_function_lines("test:missing", None, |_| Ok(()), |_| {})
                  .expect_err("unknown function must fail"),
-             "Unknown function: test:missing"
+             FunctionRunError::Unknown("Unknown function: test:missing".to_string())
          );
          assert_eq!(
              manager
 -                .visit_function_lines("#test:missing", |_| {})
 +                .visit_function_lines("#test:missing", None, |_| Ok(()), |_| {})
                  .expect_err("unknown function tag must fail"),
-             "Unknown function tag: #test:missing"
+             FunctionRunError::Unknown("Unknown function tag: #test:missing".to_string())
          );

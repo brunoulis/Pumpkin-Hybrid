@@ -88,7 +88,7 @@ diff --git a/crates/pumpkin-core/src/net/java/chunk_data/light.rs b/crates/pumpk
 diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
 --- a/crates/pumpkin-world/src/chunk/format/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/format/mod.rs
-@@ -425,34 +425,26 @@ impl ChunkData {
+@@ -456,34 +456,26 @@ impl ChunkData {
              count: block_palettes.len(),
              block_sections: RwLock::new(block_palettes.into_boxed_slice()),
              random_tick_sections: RwLock::new(random_tick_sections),
@@ -138,7 +138,7 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
          let mut block_ticks = Vec::new();
          if let Some(list) = root_tag.get_list("block_ticks") {
              for tag in list {
-@@ -516,9 +508,11 @@ impl ChunkData {
+@@ -547,9 +539,11 @@ impl ChunkData {
          // must not be written back.
          let holds_unregistered_blocks = holds_unregistered_blocks(unresolved_blocks, position);
 
@@ -151,17 +151,17 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
              x: position.x,
              z: position.y,
              // This chunk is read from disk, so it has not been modified
-@@ -533,7 +527,8 @@ impl ChunkData {
-             blending_data: None,
-             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
+@@ -566,7 +560,8 @@ impl ChunkData {
              custom_data: std::sync::Mutex::new(custom_data),
+             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
+             structure_spawn_bounds: std::sync::OnceLock::new(),
 -        })
 +        }
 +        .prime_heightmaps(heightmaps))
      }
 
      #[allow(clippy::too_many_lines)]
-@@ -980,6 +975,8 @@ impl ChunkData {
+@@ -1044,6 +1039,8 @@ impl ChunkData {
              world_surface: read_heightmap(&mut buf, (flags & (1 << 1)) != 0)?,
              motion_blocking: read_heightmap(&mut buf, (flags & (1 << 2)) != 0)?,
              motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
@@ -170,7 +170,7 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
          };
 
          if buf.remaining() < 2 {
-@@ -1047,7 +1044,7 @@ impl ChunkData {
+@@ -1111,7 +1108,7 @@ impl ChunkData {
              count: block_palettes.len(),
              block_sections: RwLock::new(block_palettes.into_boxed_slice()),
              random_tick_sections: RwLock::new(random_tick_sections),
@@ -179,7 +179,7 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
              biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
              min_y,
          };
-@@ -1181,7 +1178,7 @@ impl ChunkData {
+@@ -1254,7 +1251,7 @@ impl ChunkData {
 
          Ok(Self {
              section,
@@ -188,10 +188,10 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
              x: position.x,
              z: position.y,
              dirty: AtomicBool::new(false),
-@@ -1195,7 +1192,8 @@ impl ChunkData {
-             blending_data: None,
-             inhabited_time: AtomicU64::new(inhabited_time),
+@@ -1270,7 +1267,8 @@ impl ChunkData {
              custom_data: std::sync::Mutex::new(custom_data),
+             preserved_tags: std::sync::Mutex::new(preserved_tags),
+             structure_spawn_bounds: std::sync::OnceLock::new(),
 -        })
 +        }
 +        .prime_heightmaps(Some(heightmaps)))
@@ -201,7 +201,7 @@ diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world
 diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/chunk/mod.rs
 --- a/crates/pumpkin-world/src/chunk/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/mod.rs
-@@ -107,6 +107,13 @@ pub struct ChunkEntityData {
+@@ -185,6 +185,13 @@ pub struct ChunkEntityData {
      pub dirty: AtomicBool,
  }
 
@@ -215,7 +215,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
  /// Represents pure block data for a chunk.
  /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
  /// There are currently 24 subchunks per chunk.
-@@ -117,7 +124,7 @@ pub struct ChunkSections {
+@@ -195,7 +202,7 @@ pub struct ChunkSections {
      pub count: usize,
      pub block_sections: RwLock<Box<[BlockPalette]>>,
      pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
@@ -224,7 +224,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
      pub biome_sections: RwLock<Box<[BiomePalette]>>,
      pub min_y: i32,
  }
-@@ -204,37 +211,72 @@ pub struct ChunkHeightmaps {
+@@ -282,37 +289,72 @@ pub struct ChunkHeightmaps {
      pub world_surface: Option<Box<[i64]>>,
      pub motion_blocking: Option<Box<[i64]>>,
      pub motion_blocking_no_leaves: Option<Box<[i64]>>,
@@ -305,7 +305,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
          data[array_idx] = current as i64;
      }
 
-@@ -254,11 +296,13 @@ impl ChunkHeightmaps {
+@@ -332,11 +374,13 @@ impl ChunkHeightmaps {
          let local_z = (z & 15) as usize;
          let column_idx = local_z * 16 + local_x;
 
@@ -322,7 +322,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
 
          (val as i32) + min_y - 1
      }
-@@ -303,14 +347,10 @@ impl ChunkHeightmaps {
+@@ -381,14 +425,10 @@ impl ChunkHeightmaps {
      }
  }
 
@@ -339,7 +339,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
      }
  }
 
-@@ -318,7 +358,7 @@ impl ChunkSections {
+@@ -396,7 +436,7 @@ impl ChunkSections {
      #[must_use]
      pub fn build_random_tick_sections_cache(
          block_sections: &[BlockPalette],
@@ -348,7 +348,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
          let mut mask = 0;
          let mut has_ticks = false;
          let cache = block_sections
-@@ -328,7 +368,7 @@ impl ChunkSections {
+@@ -406,7 +446,7 @@ impl ChunkSections {
                  let (random_ticking_block_count, random_ticking_fluid_count) =
                      section.random_ticking_counts();
                  if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
@@ -357,7 +357,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
                      has_ticks = true;
                  }
                  RandomTickSectionCache {
-@@ -357,7 +397,7 @@ impl ChunkSections {
+@@ -435,7 +475,7 @@ impl ChunkSections {
              count: num_sections,
              block_sections: RwLock::new(block_sections),
              random_tick_sections: RwLock::new(random_tick_sections),
@@ -366,7 +366,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
              biome_sections: RwLock::new(biome_sections),
              min_y,
          }
-@@ -382,7 +422,7 @@ impl ChunkSections {
+@@ -460,7 +500,7 @@ impl ChunkSections {
              count,
              block_sections: RwLock::new(block_sections),
              random_tick_sections: RwLock::new(random_tick_sections),
@@ -375,7 +375,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
              biome_sections: RwLock::new(biome_sections),
              min_y,
          }
-@@ -583,9 +623,9 @@ impl ChunkSections {
+@@ -661,9 +701,9 @@ impl ChunkSections {
                  .randomly_ticking_mask
                  .load(std::sync::atomic::Ordering::Relaxed);
              if random_tick_cache.is_randomly_ticking() {
@@ -387,7 +387,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
              }
              self.randomly_ticking_mask
                  .store(mask, std::sync::atomic::Ordering::Relaxed);
-@@ -949,7 +989,7 @@ impl ChunkData {
+@@ -1029,7 +1069,7 @@ impl ChunkData {
      //TODO: Tracking heightmaps update.
      pub fn calculate_heightmap(&self) -> ChunkHeightmaps {
          let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
@@ -396,7 +396,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
 
          for x in 0..16 {
              for z in 0..16 {
-@@ -1012,6 +1052,22 @@ impl ChunkData {
+@@ -1092,6 +1132,22 @@ impl ChunkData {
          }
      }
 
@@ -419,7 +419,7 @@ diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/ch
      #[must_use]
      pub fn get_highest_non_empty_subchunk(&self) -> usize {
          self.section
-@@ -1044,7 +1100,36 @@ pub enum ChunkSerializingError {
+@@ -1124,7 +1180,36 @@ pub enum ChunkSerializingError {
 
  #[cfg(test)]
  mod tests {
@@ -475,7 +475,7 @@ diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpk
          for x in 0..16 {
              for z in 0..16 {
                  let source_index = x * 16 + z;
-@@ -299,7 +303,8 @@ impl Chunk {
+@@ -301,7 +305,8 @@ impl Chunk {
          let proto_chunk = *proto_chunk_box;
 
          let sections = Self::build_level_sections(&proto_chunk, dimension);
@@ -488,7 +488,7 @@ diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpk
 diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
 --- a/crates/pumpkin-world/src/level.rs
 +++ b/crates/pumpkin-world/src/level.rs
-@@ -614,7 +614,7 @@ impl Level {
+@@ -625,7 +625,7 @@ impl Level {
 
                  // Use the bitmask to skip sections
                  let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
@@ -497,7 +497,7 @@ diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.
                      let sections = chunk
                          .section
                          .block_sections
-@@ -623,7 +623,7 @@ impl Level {
+@@ -634,7 +634,7 @@ impl Level {
                      let min_y = chunk.section.min_y;
 
                      for i in 0..section_count {

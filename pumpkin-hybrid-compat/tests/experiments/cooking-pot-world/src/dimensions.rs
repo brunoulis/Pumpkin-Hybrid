@@ -614,7 +614,7 @@ pub(super) fn compile_bed_rule(rule: &DimensionBedRule) -> Result<BedRule> {
     Ok(BedRule {
         can_sleep: option(rule.can_sleep),
         can_set_spawn: option(rule.can_set_spawn),
-        explodes: rule.destroy_on_use.or(rule.explodes).unwrap_or_default(),
+        destroy_on_use: rule.destroy_on_use.or(rule.explodes).unwrap_or_default(),
         destroy_on_leave: rule.destroy_on_leave.unwrap_or_default(),
         error_message: rule
             .error_message
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(end.dimension.height, 384);
         assert_eq!(end.dimension.fog_color, Some(0x121316));
         assert_eq!(end.dimension.sky_light_level, Some(0.0));
-        assert!(end.dimension.has_fixed_time && end.dimension.bed_rule.explodes);
+        assert!(end.dimension.has_fixed_time && end.dimension.bed_rule.destroy_on_use);
         assert_eq!(end.dimension.timelines, Some("#minecraft:in_end"));
         assert_eq!(
             end.registry_entry.as_ref().unwrap().entry_id,

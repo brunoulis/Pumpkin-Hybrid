@@ -178,11 +178,11 @@ impl Builder<'_> {
     /// `getJigsawPiece`: a piece of the pool's random element.
     fn piece(&mut self, pool: &str, pos: BlockPos, rotation: Rotation) {
         let id = format!("{}{pool}", self.prefix);
-        let pool = TemplatePool::discover(&id).filter(|pool| !pool.elements.is_empty());
+        let pool = TemplatePool::discover(&id).filter(|pool| !pool.elements().is_empty());
         let element = pool.and_then(|pool| {
-            let total: i32 = pool.elements.iter().map(|element| element.weight as i32).sum();
+            let total: i32 = pool.elements().iter().map(|element| element.weight as i32).sum();
             let mut pick = self.random.next_bounded_i32(total.max(1));
-            pool.elements
+            pool.elements()
                 .iter()
                 .find(|element| {
                     pick -= element.weight as i32;

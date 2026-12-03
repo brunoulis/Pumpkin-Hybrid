@@ -1,9 +1,9 @@
 use pumpkin_core::{
     plugin::{
-        BoxFuture, EventHandler,
+        BoxFuture, EventRwHandler,
         api::{
             Context, EventPriority, Plugin, PluginFuture,
-            player::player_command_send::PlayerCommandSendEvent,
+            player::player_command_preprocess::PlayerCommandPreprocessEvent,
         },
     },
     server::Server,
@@ -115,21 +115,20 @@ impl Plugin for CommandBlocker {
                     PermissionDefault::Op(PermissionLvl::One),
                 ))?;
             }
-            context.register_event::<PlayerCommandSendEvent, _>(
+            context.register_event_blocking::<PlayerCommandPreprocessEvent, _>(
                 self.filter.clone(),
                 EventPriority::Highest,
-                true,
             );
             Ok(())
         })
     }
 }
 
-impl EventHandler<PlayerCommandSendEvent> for Filter {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerCommandPreprocessEvent> for Filter {
+    fn handle<'a>(
         &'a self,
         server: &'a Arc<Server>,
-        event: &'a mut PlayerCommandSendEvent,
+        event: &'a mut PlayerCommandPreprocessEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if event.cancelled {

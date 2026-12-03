@@ -142,12 +142,12 @@ fn turn(direction: BlockDirection, rotation: Rotation) -> BlockDirection {
 
 /// `getRandomTemplate`: an element of the pool's weighted list.
 fn random_template(pool: &TemplatePool, random: &mut RandomGenerator) -> Option<Arc<PoolElement>> {
-    let total: i32 = pool.elements.iter().map(|element| element.weight as i32).sum();
+    let total: i32 = pool.elements().iter().map(|element| element.weight as i32).sum();
     if total <= 0 {
         return None;
     }
     let mut pick = random.next_bounded_i32(total);
-    for element in &pool.elements {
+    for element in pool.elements() {
         pick -= element.weight as i32;
         if pick < 0 {
             return Some(Arc::clone(element));
@@ -226,7 +226,7 @@ impl MansionPiece {
 /// `saveJigsawPiece`: the pool's piece, after its jigsaw children.
 fn save_piece(random: &mut RandomGenerator, laid: &LaidPiece, waterlog: bool, pieces: &mut Vec<MansionPiece>) {
     let element = TemplatePool::discover(&laid.template)
-        .filter(|pool| !pool.elements.is_empty())
+        .filter(|pool| !pool.elements().is_empty())
         .and_then(|pool| random_template(&pool, random));
     let Some(element) = element else {
         tracing::warn!(
@@ -249,7 +249,7 @@ fn spawn_children(random: &mut RandomGenerator, main: &MansionPiece, mirror: Mir
     let piece_min_y = main.piece.bounding_box.min.y;
     for jigsaw in main.jigsaws(random) {
         let target = jigsaw.pos.offset(jigsaw.facing.to_vector());
-        let pool = TemplatePool::discover(&jigsaw.pool).filter(|pool| !pool.elements.is_empty() || jigsaw.pool == "minecraft:empty");
+        let pool = TemplatePool::discover(&jigsaw.pool).filter(|pool| !pool.elements().is_empty() || jigsaw.pool == "minecraft:empty");
         let Some(pool) = pool else {
             tracing::warn!("Repurposed Structures: Empty or nonexistent pool: {}", jigsaw.pool);
             continue;
@@ -258,13 +258,13 @@ fn spawn_children(random: &mut RandomGenerator, main: &MansionPiece, mirror: Mir
             continue;
         };
         let relative_y = jigsaw.pos.0.y - piece_min_y;
-        let total: i32 = fallback.elements.iter().map(|element| element.weight as i32).sum();
+        let total: i32 = fallback.elements().iter().map(|element| element.weight as i32).sum();
         if total <= 0 {
             // Fabric throws on an empty fallback here.
             continue;
         }
         let mut weight = random.next_bounded_i32(total) + 1;
-        let Some(candidate) = fallback.elements.iter().find(|element| {
+        let Some(candidate) = fallback.elements().iter().find(|element| {
             weight -= element.weight as i32;
             weight <= 0
         }) else {

@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin-core/src/command/commands/recipe.rs
 --- a/crates/pumpkin-core/src/command/commands/recipe.rs
 +++ b/crates/pumpkin-core/src/command/commands/recipe.rs
-@@ -8,11 +8,9 @@
+@@ -8,11 +8,9 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
  use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
  use crate::command::suggestion::suggestions::SuggestionsBuilder;
  use crate::entity::EntityBase;
@@ -14,7 +14,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
  use pumpkin_util::PermissionLvl;
  use pumpkin_util::identifier::Identifier;
  use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-@@ -24,18 +22,14 @@
+@@ -24,18 +22,14 @@ const PERMISSION: &str = "minecraft:command.recipe";
  static ERROR_RECIPE_NOT_FOUND: CommandErrorType<1> =
      CommandErrorType::new(translation::java::RECIPE_NOTFOUND, "Unknown recipe: %s");
 
@@ -41,7 +41,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 
  struct RecipeSuggestionProvider;
 
-@@ -47,179 +41,76 @@
+@@ -47,179 +41,76 @@ impl SuggestionProvider for RecipeSuggestionProvider {
      ) -> SuggestionProviderResult {
          if let Some(server) = &context.source.server {
              let recipes = server.recipe_manager.get_dynamic_recipes_internal();
@@ -105,33 +105,20 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -        if !is_all && matching_recipes.is_empty() {
 -            return Err(ERROR_RECIPE_NOT_FOUND
 -                .create_without_context(TextComponent::text(recipe_str.clone())));
-+        if !self.all && !recipes.iter().any(selected) {
-+            return Err(unknown());
-         }
-
+-        }
+-
 -        let recipe_count = matching_recipes.len();
 -        let packet = CRecipeBookAdd::new(false, &matching_recipes);
 -        for player in &targets {
 -            player.try_send_client_packet(&packet);
-+        let count: usize = targets
-+            .iter()
-+            .map(|player| player.change_recipe_book(&recipes, selected, self.give, self.all))
-+            .sum();
-+        if count == 0 {
-+            let failure = if self.give {
-+                &ERROR_GIVE_FAILED
-+            } else {
-+                &ERROR_TAKE_FAILED
-+            };
-+            return Err(failure.create_without_context());
++        if !self.all && !recipes.iter().any(selected) {
++            return Err(unknown());
          }
 
 -        let recipe_count_str = recipe_count.to_string();
 -        if targets.len() == 1 {
 -            let msg = TextComponent::translate_cross(
-+        let (key, who) = match (self.give, targets.as_slice()) {
-+            (true, [player]) => (
-                 translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
+-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
 -                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
 -                [
 -                    TextComponent::text(recipe_count_str),
@@ -141,14 +128,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -            context.source.send_feedback(msg, true);
 -        } else {
 -            let msg = TextComponent::translate_cross(
-+                player.get_display_name(),
-+            ),
-+            (false, [player]) => (
-+                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
-+                player.get_display_name(),
-+            ),
-+            (true, _) => (
-                 translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
+-                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
 -                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
 -                [
 -                    TextComponent::text(recipe_count_str),
@@ -173,13 +153,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -            "*".to_string()
 -        } else {
 -            context.get_argument::<Identifier>("recipe")?.to_string()
-+                TextComponent::text(targets.len().to_string()),
-+            ),
-+            (false, _) => (
-+                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
-+                TextComponent::text(targets.len().to_string()),
-+            ),
-         };
+-        };
 -
 -        let server = context.source.server.as_ref().ok_or_else(|| {
 -            ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str.clone()))
@@ -188,7 +162,8 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -        let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
 -
 -        let crafting_display_count = RECIPES_CRAFTING
--            .iter()
++        let count: usize = targets
+             .iter()
 -            .filter(|r| {
 -                !matches!(
 -                    r,
@@ -235,13 +210,28 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -        let packet = CRecipeBookRemove::new(&recipe_ids_to_remove);
 -        for player in &targets {
 -            player.try_send_client_packet(&packet);
--        }
--
++            .map(|player| player.change_recipe_book(&recipes, selected, self.give, self.all))
++            .sum();
++        if count == 0 {
++            let failure = if self.give {
++                &ERROR_GIVE_FAILED
++            } else {
++                &ERROR_TAKE_FAILED
++            };
++            return Err(failure.create_without_context());
+         }
+
 -        let taken_count_str = taken_count.to_string();
 -        if targets.len() == 1 {
 -            let msg = TextComponent::translate_cross(
 -                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
--                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
++        let (key, who) = match (self.give, targets.as_slice()) {
++            (true, [player]) => (
++                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_SINGLE,
++                player.get_display_name(),
++            ),
++            (false, [player]) => (
+                 translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_SINGLE,
 -                [
 -                    TextComponent::text(taken_count_str),
 -                    targets[0].get_display_name(),
@@ -251,7 +241,14 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -        } else {
 -            let msg = TextComponent::translate_cross(
 -                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
--                translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
++                player.get_display_name(),
++            ),
++            (true, _) => (
++                translation::java::COMMANDS_RECIPE_GIVE_SUCCESS_MULTIPLE,
++                TextComponent::text(targets.len().to_string()),
++            ),
++            (false, _) => (
+                 translation::java::COMMANDS_RECIPE_TAKE_SUCCESS_MULTIPLE,
 -                [
 -                    TextComponent::text(taken_count_str),
 -                    TextComponent::text(targets.len().to_string()),
@@ -261,6 +258,9 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
 -        }
 -
 -        Ok((targets.len() * taken_count) as i32)
++                TextComponent::text(targets.len().to_string()),
++            ),
++        };
 +        context.source.send_feedback(
 +            TextComponent::translate_cross(key, key, [TextComponent::text(count.to_string()), who]),
 +            true,
@@ -269,7 +269,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
      }
  }
 
-@@ -235,7 +126,10 @@
+@@ -235,7 +126,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
          .then(
              literal("give").then(
                  argument("targets", EntityArgumentType::Players)
@@ -281,7 +281,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
                      .then(
                          argument(
                              "recipe",
-@@ -244,14 +138,20 @@
+@@ -244,14 +138,20 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                              )),
                          )
                          .suggests(RecipeSuggestionProvider)
@@ -304,7 +304,7 @@ diff --git a/crates/pumpkin-core/src/command/commands/recipe.rs b/crates/pumpkin
                      .then(
                          argument(
                              "recipe",
-@@ -260,7 +160,10 @@
+@@ -260,7 +160,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                              )),
                          )
                          .suggests(RecipeSuggestionProvider)
@@ -325,9 +325,9 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
  pub mod client_push;
 +pub(crate) mod recipe_book;
  mod shoulders;
+ pub mod simulated_player;
  pub mod statistics;
-
-@@ -620,6 +621,7 @@
+@@ -623,6 +624,7 @@ pub struct Player {
      pub inventory: Arc<PlayerInventory>,
      /// The player's `EnderChest` inventory.
      pub ender_chest_inventory: Arc<EnderChestInventory>,
@@ -335,7 +335,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
      /// The player's configuration settings. Changes when the player changes their settings.
      pub config: ArcSwap<PlayerConfig>,
      /// The player's current gamemode (e.g., Survival, Creative, Adventure).
-@@ -1019,6 +1021,7 @@
+@@ -1026,6 +1028,7 @@ impl Player {
              delayed_tick_start: AtomicI32::new(0),
              abilities: std::sync::Mutex::new(abilities),
              stats: std::sync::Mutex::new(statistics::Statistics::default()),
@@ -343,7 +343,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
              gamemode: AtomicCell::new(gamemode),
              previous_gamemode: AtomicCell::new(None),
              camera_target_id: AtomicCell::new(None),
-@@ -8417,6 +8420,7 @@
+@@ -8715,6 +8718,7 @@ impl EntityBase for Player {
      #[expect(clippy::too_many_lines)]
      fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
          self.write_shoulders(nbt);
@@ -351,7 +351,7 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
          nbt.put_int("DataVersion", DATA_VERSION);
          let attachments = self
              .fabric_attachments
-@@ -8545,6 +8549,7 @@
+@@ -8846,6 +8850,7 @@ impl EntityBase for Player {
      #[expect(clippy::too_many_lines)]
      fn read_custom_nbt(&self, nbt: &NbtCompound) {
          self.read_shoulders(nbt);
@@ -359,592 +359,6 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
          *self
              .fabric_attachments
              .lock()
-diff --git a/crates/pumpkin-core/src/item/items/knowledge_book.rs b/crates/pumpkin-core/src/item/items/knowledge_book.rs
---- a/crates/pumpkin-core/src/item/items/knowledge_book.rs
-+++ b/crates/pumpkin-core/src/item/items/knowledge_book.rs
-@@ -1,14 +1,12 @@
- use std::any::Any;
-
--use crate::entity::player::Player;
-+use crate::entity::player::{Player, recipe_book::recipe_key};
- use crate::item::{ItemBehaviour, ItemMetadata};
- use pumpkin_data::data_component_impl::{CustomDataImpl, RecipesImpl};
- use pumpkin_data::item::Item;
- use pumpkin_data::statistic::StatisticCategory;
- use pumpkin_inventory::player::player_inventory::PlayerInventory;
- use pumpkin_nbt::tag::NbtTag;
--use pumpkin_protocol::codec::recipe::DynamicRecipe;
--use pumpkin_protocol::java::client::play::CRecipeBookAdd;
- use pumpkin_util::Hand;
-
- pub struct KnowledgeBookItem;
-@@ -18,16 +16,6 @@
-     fn ids() -> Box<[u16]> {
-         Box::new([Item::KNOWLEDGE_BOOK.id])
-     }
--}
--
--fn dynamic_recipe_id(recipe: &DynamicRecipe) -> &str {
--    recipe.recipe_id().unwrap_or_else(|| match recipe {
--        DynamicRecipe::Crafting(
--            pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
--            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. },
--        ) => &result.item_id,
--        _ => "",
--    })
- }
-
- impl ItemBehaviour for KnowledgeBookItem {
-@@ -84,23 +72,28 @@
-             return;
-         };
-         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
--        let mut matching_recipes = Vec::with_capacity(recipe_ids.len());
--
--        for recipe_id in &recipe_ids {
--            let stripped_target = recipe_id.strip_prefix("minecraft:").unwrap_or(recipe_id);
--            if let Some(found) = all_recipes.iter().find(|r| {
--                let id = dynamic_recipe_id(r);
--                id == recipe_id || id.strip_prefix("minecraft:").unwrap_or(id) == stripped_target
-+        let names: std::collections::BTreeSet<_> = recipe_ids
-+            .iter()
-+            .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
-+            .collect();
-+        for name in &names {
-+            if !all_recipes.iter().any(|recipe| {
-+                let id = recipe_key(recipe);
-+                id.strip_prefix("minecraft:").unwrap_or(id) == *name
-             }) {
--                matching_recipes.push(found.clone());
--            } else {
--                tracing::error!("Invalid recipe: {recipe_id}");
-+                tracing::error!("Invalid recipe: {name}");
-                 return;
-             }
-         }
--
--        let packet = CRecipeBookAdd::new(false, &matching_recipes);
--        player.try_send_client_packet(&packet);
-+        player.change_recipe_book(
-+            &all_recipes,
-+            |recipe| {
-+                let id = recipe_key(recipe);
-+                names.contains(id.strip_prefix("minecraft:").unwrap_or(id))
-+            },
-+            true,
-+            false,
-+        );
-         player.increment_stat(
-             StatisticCategory::Used,
-             i32::from(Item::KNOWLEDGE_BOOK.id),
-diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
---- a/crates/pumpkin-core/src/net/java/play/place_recipe.rs
-+++ b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
-@@ -18,6 +18,9 @@
-         };
-         use pumpkin_data::screen::WindowType;
-         use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
-+        use pumpkin_protocol::java::client::play::{
-+            dynamic_recipe_book_entries, recipe_book_crafting_count,
-+        };
-
-         let target_id = packet.recipe_display_id.0 as usize;
-         let use_max = packet.use_max_items;
-@@ -34,17 +37,7 @@
-             return;
-         }
-
--        // Count crafting display IDs.
--        let crafting_display_count = RECIPES_CRAFTING
--            .iter()
--            .filter(|r| {
--                !matches!(
--                    r,
--                    CraftingRecipeTypes::CraftingSpecial(_)
--                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
--                )
--            })
--            .count();
-+        let crafting_display_count = recipe_book_crafting_count();
-         let cooking_display_count = RECIPES_COOKING.len();
-         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-
-@@ -161,9 +154,14 @@
-                 return;
-             }
-             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
--            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
-+            let Some((_, recipe @ DynamicRecipe::Crafting(crafting))) =
-+                dynamic_recipe_book_entries(&dynamic_recipes).nth(dynamic_id)
-+            else {
-                 return;
-             };
-+            if !player.has_recipe_book_entry(recipe) {
-+                return;
-+            }
-
-             match crafting {
-                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
-diff --git a/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs b/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
---- a/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
-+++ b/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
-@@ -13,5 +13,8 @@
-             format!("display_{}", packet.recipe_display_id.0),
-         );
-         server.plugin_manager.fire_blocking(server, &mut event);
-+        server.recipe_manager.with_dynamic_recipes(|recipes| {
-+            player.acknowledge_recipe(recipes, packet.recipe_display_id.0);
-+        });
-     }
- }
-diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
---- a/crates/pumpkin-core/src/server/mod.rs
-+++ b/crates/pumpkin-core/src/server/mod.rs
-@@ -679,14 +679,12 @@
-
-         server.run_datapack_function("#minecraft:load".to_string(), false);
-
--        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
--        for player in self.get_all_players() {
--            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
--                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
--                    true,
--                    &dynamic_recipes,
--                );
--                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-+        if self.advanced_config.recipe.send_recipes {
-+            let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-+            for player in self.get_all_players() {
-+                if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
-+                    && let Some(data) = player.encode_recipe_book(java_client, &dynamic_recipes)
-+                {
-                     java_client.try_enqueue_packet(data);
-                 }
-             }
-diff --git a/crates/pumpkin-core/src/server/recipe.rs b/crates/pumpkin-core/src/server/recipe.rs
---- a/crates/pumpkin-core/src/server/recipe.rs
-+++ b/crates/pumpkin-core/src/server/recipe.rs
-@@ -53,19 +53,21 @@
-         recipes.clear();
-     }
-
-+    pub(crate) fn with_dynamic_recipes<T>(&self, inspect: impl FnOnce(&[DynamicRecipe]) -> T) -> T {
-+        let recipes = self
-+            .dynamic_recipes
-+            .read()
-+            .unwrap_or_else(std::sync::PoisonError::into_inner);
-+        inspect(&recipes)
-+    }
-+
-     pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
--        self.dynamic_recipes
--            .read()
--            .unwrap_or_else(std::sync::PoisonError::into_inner)
--            .clone()
-+        self.with_dynamic_recipes(<[DynamicRecipe]>::to_vec)
-     }
- }
-
- impl RecipeProvider for RecipeManager {
-     fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
--        self.dynamic_recipes
--            .read()
--            .unwrap_or_else(std::sync::PoisonError::into_inner)
--            .clone()
-+        self.get_dynamic_recipes_internal()
-     }
- }
-diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
---- a/crates/pumpkin-core/src/world/mod.rs
-+++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -107,7 +107,7 @@
-     PlayerSpawnData,
- };
- use pumpkin_protocol::java::client::play::{
--    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
-+    CPlayerSpawnPosition, CRecipeBookSettings, CSystemChatMessage,
- };
- use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
- use pumpkin_protocol::{
-@@ -4469,8 +4469,7 @@
-                 java_client.send_packet_now(data).await;
-             }
-             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
--            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
--            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-+            if let Some(data) = player.encode_recipe_book(java_client, &dynamic_recipes) {
-                 java_client.send_packet_now(data).await;
-             }
-         }
-diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
---- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
-+++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
-@@ -43,12 +43,62 @@
-
- use crate::codec::recipe::DynamicRecipe;
-
-+#[derive(Clone, Copy, PartialEq, Eq)]
-+pub enum RecipeBookVisibility {
-+    Hidden,
-+    Known,
-+    Highlighted,
-+}
-+
-+type RecipeSelection<'a> = dyn Fn(usize, &DynamicRecipe) -> RecipeBookVisibility + Sync + 'a;
-+
-+fn crafting_has_display(recipe: &CraftingRecipeTypes) -> bool {
-+    !matches!(
-+        recipe,
-+        CraftingRecipeTypes::CraftingSpecial(_) | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-+    )
-+}
-+
-+pub fn recipe_book_crafting_count() -> usize {
-+    static COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-+        RECIPES_CRAFTING
-+            .iter()
-+            .filter(|r| crafting_has_display(r))
-+            .count()
-+    });
-+    *COUNT
-+}
-+
-+pub fn recipe_book_dynamic_offset() -> usize {
-+    recipe_book_crafting_count() + RECIPES_COOKING.len()
-+}
-+
-+pub const fn dynamic_recipe_has_book_display(recipe: &DynamicRecipe) -> bool {
-+    matches!(
-+        recipe,
-+        DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
-+    )
-+}
-+
-+pub fn dynamic_recipe_book_entries(
-+    recipes: &[DynamicRecipe],
-+) -> impl Iterator<Item = (usize, &DynamicRecipe)> {
-+    let offset = recipe_book_dynamic_offset();
-+    recipes
-+        .iter()
-+        .filter(|recipe| dynamic_recipe_has_book_display(recipe))
-+        .enumerate()
-+        .map(move |(index, recipe)| (offset + index, recipe))
-+}
-+
- /// Clientbound packet that adds recipes to the client's recipe book.
--/// `replace = true` means the client replaces its current recipe list.
-+/// Display and group IDs always refer to the complete registered catalogue.
- #[java_packet(RECIPE_BOOK_ADD)]
- pub struct CRecipeBookAdd<'a> {
-     pub replace: bool,
-     pub dynamic_recipes: &'a [DynamicRecipe],
-+    include_base: bool,
-+    selection: Option<&'a RecipeSelection<'a>>,
- }
-
- impl<'a> CRecipeBookAdd<'a> {
-@@ -57,7 +107,37 @@
-         Self {
-             replace,
-             dynamic_recipes,
--        }
-+            include_base: true,
-+            selection: None,
-+        }
-+    }
-+
-+    #[must_use]
-+    pub const fn select(
-+        replace: bool,
-+        include_base: bool,
-+        dynamic_recipes: &'a [DynamicRecipe],
-+        selection: &'a RecipeSelection<'a>,
-+    ) -> Self {
-+        Self {
-+            replace,
-+            dynamic_recipes,
-+            include_base,
-+            selection: Some(selection),
-+        }
-+    }
-+
-+    fn visibility(&self, id: usize, recipe: &DynamicRecipe) -> RecipeBookVisibility {
-+        self.selection.map_or_else(
-+            || {
-+                if self.replace {
-+                    RecipeBookVisibility::Known
-+                } else {
-+                    RecipeBookVisibility::Highlighted
-+                }
-+            },
-+            |selection| selection(id, recipe),
-+        )
-     }
- }
-
-@@ -291,11 +371,7 @@
-     Ok(())
- }
- const fn entry_flags(replace: bool, notification: bool, highlight: bool) -> u8 {
--    if replace {
--        return 0;
--    }
--
--    (if notification {
-+    (if notification && !replace {
-         ENTRY_FLAG_NOTIFICATION
-     } else {
-         0
-@@ -504,23 +580,15 @@
-         let campfire = Item::from_registry_key("campfire")
-             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
-
--        // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
--        let crafting_count: usize = RECIPES_CRAFTING
--            .iter()
--            .filter(|r| {
--                !matches!(
--                    r,
--                    CraftingRecipeTypes::CraftingSpecial(_)
--                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
--                )
--            })
-+        let base_count = if self.include_base {
-+            recipe_book_dynamic_offset()
-+        } else {
-+            0
-+        };
-+        let dynamic_count = dynamic_recipe_book_entries(self.dynamic_recipes)
-+            .filter(|(id, recipe)| self.visibility(*id, recipe) != RecipeBookVisibility::Hidden)
-             .count();
--        let dynamic_count = self
--            .dynamic_recipes
--            .iter()
--            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
--            .count();
--        let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
-+        let total = base_count + dynamic_count;
-
-         // Entry count (VarInt)
-         write.write_var_int(&VarInt(total as i32))?;
-@@ -531,7 +599,7 @@
-         let highlight = !self.replace;
-
-         // Write crafting recipes
--        for recipe in RECIPES_CRAFTING {
-+        for recipe in RECIPES_CRAFTING.iter().filter(|r| crafting_has_display(r)) {
-             let (group, notification) = match recipe {
-                 CraftingRecipeTypes::CraftingShaped {
-                     group,
-@@ -547,23 +615,23 @@
-             };
-             let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
-             let flags = entry_flags(self.replace, notification, highlight);
--            let written = write_entry(
--                &mut write,
--                display_id,
--                *version,
--                group_id,
--                flags,
--                crafting_table,
--                furnace,
--                blast_furnace,
--                smoker,
--                campfire,
--                Some(recipe),
--                None,
--            )?;
--            if written {
--                display_id += 1;
--            }
-+            if self.include_base {
-+                write_entry(
-+                    &mut write,
-+                    display_id,
-+                    *version,
-+                    group_id,
-+                    flags,
-+                    crafting_table,
-+                    furnace,
-+                    blast_furnace,
-+                    smoker,
-+                    campfire,
-+                    Some(recipe),
-+                    None,
-+                )?;
-+            }
-+            display_id += 1;
-         }
-
-         // Write cooking recipes
-@@ -593,25 +661,30 @@
-                 group.map(Cow::Borrowed),
-             );
-             let flags = entry_flags(self.replace, true, highlight);
--            write_entry(
--                &mut write,
--                display_id,
--                *version,
--                group_id,
--                flags,
--                crafting_table,
--                furnace,
--                blast_furnace,
--                smoker,
--                campfire,
--                None,
--                Some((recipe, book_category)),
--            )?;
-+            if self.include_base {
-+                write_entry(
-+                    &mut write,
-+                    display_id,
-+                    *version,
-+                    group_id,
-+                    flags,
-+                    crafting_table,
-+                    furnace,
-+                    blast_furnace,
-+                    smoker,
-+                    campfire,
-+                    None,
-+                    Some((recipe, book_category)),
-+                )?;
-+            }
-             display_id += 1;
-         }
-
-         // Write dynamic recipes
--        for recipe in self.dynamic_recipes {
-+        for (id, recipe) in dynamic_recipe_book_entries(self.dynamic_recipes) {
-+            let visibility = self.visibility(id, recipe);
-+            let highlight = visibility == RecipeBookVisibility::Highlighted;
-+            let display_id = id as i32;
-             match recipe {
-                 DynamicRecipe::Crafting(crafting) => {
-                     let (group, flags) = match crafting {
-@@ -630,15 +703,17 @@
-                     };
-                     let group_id =
-                         resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
--                    write_dynamic_crafting_entry(
--                        &mut write,
--                        display_id,
--                        *version,
--                        group_id,
--                        flags,
--                        crafting_table,
--                        crafting,
--                    )?;
-+                    if visibility != RecipeBookVisibility::Hidden {
-+                        write_dynamic_crafting_entry(
-+                            &mut write,
-+                            display_id,
-+                            *version,
-+                            group_id,
-+                            flags,
-+                            crafting_table,
-+                            crafting,
-+                        )?;
-+                    }
-                 }
-                 DynamicRecipe::Cooking(cooking) => {
-                     let (book_category, group, owned_cooking) = match cooking {
-@@ -680,16 +755,18 @@
-                     let group_id =
-                         resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
-                     let flags = entry_flags(self.replace, true, highlight);
--                    write_dynamic_cooking_entry(
--                        &mut write,
--                        display_id,
--                        *version,
--                        group_id,
--                        flags,
--                        station,
--                        owned_cooking,
--                        book_category,
--                    )?;
-+                    if visibility != RecipeBookVisibility::Hidden {
-+                        write_dynamic_cooking_entry(
-+                            &mut write,
-+                            display_id,
-+                            *version,
-+                            group_id,
-+                            flags,
-+                            station,
-+                            owned_cooking,
-+                            book_category,
-+                        )?;
-+                    }
-                 }
-                 DynamicRecipe::Brewing(_)
-                 | DynamicRecipe::Stonecutting(_)
-@@ -700,7 +777,6 @@
-                     continue;
-                 }
-             }
--            display_id += 1;
-         }
-
-         // replace flag
-@@ -980,4 +1056,56 @@
-             packet.write_packet_data(Vec::new(), &version).unwrap();
-         }
-     }
--}
-+    use crate::codec::recipe::{
-+        OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSpecialCraftingRecipe,
-+    };
-+    use pumpkin_data::packet::CURRENT_MC_VERSION;
-+
-+    fn crafting(id: &str) -> DynamicRecipe {
-+        DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
-+            recipe_id: Some(id.into()),
-+            category: RecipeCategoryTypes::Misc,
-+            group: Some("example:group".into()),
-+            ingredients: vec![OwnedRecipeIngredient::Simple("feather".into())],
-+            result: OwnedRecipeResult {
-+                item_id: "paper".into(),
-+                count: 1,
-+                stack: None,
-+            },
-+        })
-+    }
-+
-+    #[test]
-+    fn selected_recipes_keep_their_catalogue_display_id() {
-+        let recipes = [
-+            crafting("example:hidden"),
-+            DynamicRecipe::SpecialCrafting(OwnedSpecialCraftingRecipe {
-+                recipe_id: "example:no_display".into(),
-+                category: RecipeCategoryTypes::Misc,
-+            }),
-+            crafting("example:visible"),
-+        ];
-+        let selection = |_, recipe: &DynamicRecipe| {
-+            if recipe.recipe_id() == Some("example:visible") {
-+                RecipeBookVisibility::Highlighted
-+            } else {
-+                RecipeBookVisibility::Hidden
-+            }
-+        };
-+        let mut bytes = Vec::new();
-+        CRecipeBookAdd::select(false, false, &recipes, &selection)
-+            .write_packet_data(&mut bytes, &CURRENT_MC_VERSION)
-+            .unwrap();
-+        let mut input = bytes.as_slice();
-+        assert_eq!(VarInt::decode(&mut input).unwrap().0, 1);
-+        assert_eq!(
-+            VarInt::decode(&mut input).unwrap().0 as usize,
-+            recipe_book_dynamic_offset() + 1
-+        );
-+        assert_eq!(
-+            bytes[bytes.len() - 2],
-+            ENTRY_FLAG_HIGHLIGHT | ENTRY_FLAG_NOTIFICATION
-+        );
-+        assert_eq!(bytes.last(), Some(&0));
-+    }
-+}
 diff --git a/crates/pumpkin-core/src/entity/player/recipe_book.rs b/crates/pumpkin-core/src/entity/player/recipe_book.rs
 new file mode 100644
 --- /dev/null
@@ -1183,3 +597,587 @@ new file mode 100644
 +        assert_eq!(loaded.metadata.get_bool("isGuiOpen"), Some(true));
 +    }
 +}
+diff --git a/crates/pumpkin-core/src/item/items/knowledge_book.rs b/crates/pumpkin-core/src/item/items/knowledge_book.rs
+--- a/crates/pumpkin-core/src/item/items/knowledge_book.rs
++++ b/crates/pumpkin-core/src/item/items/knowledge_book.rs
+@@ -1,14 +1,12 @@
+ use std::any::Any;
+
+-use crate::entity::player::Player;
++use crate::entity::player::{Player, recipe_book::recipe_key};
+ use crate::item::{ItemBehaviour, ItemMetadata};
+ use pumpkin_data::data_component_impl::{CustomDataImpl, RecipesImpl};
+ use pumpkin_data::item::Item;
+ use pumpkin_data::statistic::StatisticCategory;
+ use pumpkin_inventory::player::player_inventory::PlayerInventory;
+ use pumpkin_nbt::tag::NbtTag;
+-use pumpkin_protocol::codec::recipe::DynamicRecipe;
+-use pumpkin_protocol::java::client::play::CRecipeBookAdd;
+ use pumpkin_util::Hand;
+
+ pub struct KnowledgeBookItem;
+@@ -20,16 +18,6 @@ impl ItemMetadata for KnowledgeBookItem {
+     }
+ }
+
+-fn dynamic_recipe_id(recipe: &DynamicRecipe) -> &str {
+-    recipe.recipe_id().unwrap_or_else(|| match recipe {
+-        DynamicRecipe::Crafting(
+-            pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
+-            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. },
+-        ) => &result.item_id,
+-        _ => "",
+-    })
+-}
+-
+ impl ItemBehaviour for KnowledgeBookItem {
+     fn normal_use(&self, item: &Item, player: &Player) {
+         let (yaw, pitch) = player.rotation();
+@@ -84,23 +72,28 @@ impl ItemBehaviour for KnowledgeBookItem {
+             return;
+         };
+         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+-        let mut matching_recipes = Vec::with_capacity(recipe_ids.len());
+-
+-        for recipe_id in &recipe_ids {
+-            let stripped_target = recipe_id.strip_prefix("minecraft:").unwrap_or(recipe_id);
+-            if let Some(found) = all_recipes.iter().find(|r| {
+-                let id = dynamic_recipe_id(r);
+-                id == recipe_id || id.strip_prefix("minecraft:").unwrap_or(id) == stripped_target
++        let names: std::collections::BTreeSet<_> = recipe_ids
++            .iter()
++            .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
++            .collect();
++        for name in &names {
++            if !all_recipes.iter().any(|recipe| {
++                let id = recipe_key(recipe);
++                id.strip_prefix("minecraft:").unwrap_or(id) == *name
+             }) {
+-                matching_recipes.push(found.clone());
+-            } else {
+-                tracing::error!("Invalid recipe: {recipe_id}");
++                tracing::error!("Invalid recipe: {name}");
+                 return;
+             }
+         }
+-
+-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
+-        player.try_send_client_packet(&packet);
++        player.change_recipe_book(
++            &all_recipes,
++            |recipe| {
++                let id = recipe_key(recipe);
++                names.contains(id.strip_prefix("minecraft:").unwrap_or(id))
++            },
++            true,
++            false,
++        );
+         player.increment_stat(
+             StatisticCategory::Used,
+             i32::from(Item::KNOWLEDGE_BOOK.id),
+diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+--- a/crates/pumpkin-core/src/net/java/play/place_recipe.rs
++++ b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+@@ -18,6 +18,9 @@ impl JavaClient {
+         };
+         use pumpkin_data::screen::WindowType;
+         use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
++        use pumpkin_protocol::java::client::play::{
++            dynamic_recipe_book_entries, recipe_book_crafting_count,
++        };
+
+         let target_id = packet.recipe_display_id.0 as usize;
+         let use_max = packet.use_max_items;
+@@ -32,17 +35,7 @@ impl JavaClient {
+             return;
+         }
+
+-        // Count crafting display IDs.
+-        let crafting_display_count = RECIPES_CRAFTING
+-            .iter()
+-            .filter(|r| {
+-                !matches!(
+-                    r,
+-                    CraftingRecipeTypes::CraftingSpecial(_)
+-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+-                )
+-            })
+-            .count();
++        let crafting_display_count = recipe_book_crafting_count();
+         let cooking_display_count = RECIPES_COOKING.len();
+         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+
+@@ -159,9 +152,14 @@ impl JavaClient {
+                 return;
+             }
+             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
+-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
++            let Some((_, recipe @ DynamicRecipe::Crafting(crafting))) =
++                dynamic_recipe_book_entries(&dynamic_recipes).nth(dynamic_id)
++            else {
+                 return;
+             };
++            if !player.has_recipe_book_entry(recipe) {
++                return;
++            }
+
+             match crafting {
+                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
+diff --git a/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs b/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
+--- a/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
++++ b/crates/pumpkin-core/src/net/java/play/recipe_book_seen_recipe.rs
+@@ -13,5 +13,8 @@ impl JavaClient {
+             format!("display_{}", packet.recipe_display_id.0),
+         );
+         server.plugin_manager.fire_blocking(server, event);
++        server.recipe_manager.with_dynamic_recipes(|recipes| {
++            player.acknowledge_recipe(recipes, packet.recipe_display_id.0);
++        });
+     }
+ }
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -718,14 +718,12 @@ impl Server {
+
+         server.run_datapack_function("#minecraft:load".to_string(), false);
+
+-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+-        for player in self.get_all_players() {
+-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
+-                    true,
+-                    &dynamic_recipes,
+-                );
+-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
++        if self.advanced_config.recipe.send_recipes {
++            let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
++            for player in self.get_all_players() {
++                if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
++                    && let Some(data) = player.encode_recipe_book(java_client, &dynamic_recipes)
++                {
+                     java_client.try_enqueue_packet(data);
+                 }
+             }
+diff --git a/crates/pumpkin-core/src/server/recipe.rs b/crates/pumpkin-core/src/server/recipe.rs
+--- a/crates/pumpkin-core/src/server/recipe.rs
++++ b/crates/pumpkin-core/src/server/recipe.rs
+@@ -53,19 +53,21 @@ impl RecipeManager {
+         recipes.clear();
+     }
+
+-    pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
+-        self.dynamic_recipes
++    pub(crate) fn with_dynamic_recipes<T>(&self, inspect: impl FnOnce(&[DynamicRecipe]) -> T) -> T {
++        let recipes = self
++            .dynamic_recipes
+             .read()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .clone()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        inspect(&recipes)
++    }
++
++    pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
++        self.with_dynamic_recipes(<[DynamicRecipe]>::to_vec)
+     }
+ }
+
+ impl RecipeProvider for RecipeManager {
+     fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+-        self.dynamic_recipes
+-            .read()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .clone()
++        self.get_dynamic_recipes_internal()
+     }
+ }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -107,7 +107,7 @@ use pumpkin_protocol::java::client::play::{
+     PlayerSpawnData,
+ };
+ use pumpkin_protocol::java::client::play::{
+-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
++    CPlayerSpawnPosition, CRecipeBookSettings, CSystemChatMessage,
+ };
+ use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+ use pumpkin_protocol::{
+@@ -4719,8 +4719,7 @@ impl World {
+                 java_client.send_packet_now(data).await;
+             }
+             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
++            if let Some(data) = player.encode_recipe_book(java_client, &dynamic_recipes) {
+                 java_client.send_packet_now(data).await;
+             }
+         }
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -43,12 +43,62 @@ const CATEGORY_CAMPFIRE: i32 = 12;
+
+ use crate::codec::recipe::DynamicRecipe;
+
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum RecipeBookVisibility {
++    Hidden,
++    Known,
++    Highlighted,
++}
++
++type RecipeSelection<'a> = dyn Fn(usize, &DynamicRecipe) -> RecipeBookVisibility + Sync + 'a;
++
++fn crafting_has_display(recipe: &CraftingRecipeTypes) -> bool {
++    !matches!(
++        recipe,
++        CraftingRecipeTypes::CraftingSpecial(_) | CraftingRecipeTypes::CraftingDecoratedPot { .. }
++    )
++}
++
++pub fn recipe_book_crafting_count() -> usize {
++    static COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
++        RECIPES_CRAFTING
++            .iter()
++            .filter(|r| crafting_has_display(r))
++            .count()
++    });
++    *COUNT
++}
++
++pub fn recipe_book_dynamic_offset() -> usize {
++    recipe_book_crafting_count() + RECIPES_COOKING.len()
++}
++
++pub const fn dynamic_recipe_has_book_display(recipe: &DynamicRecipe) -> bool {
++    matches!(
++        recipe,
++        DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
++    )
++}
++
++pub fn dynamic_recipe_book_entries(
++    recipes: &[DynamicRecipe],
++) -> impl Iterator<Item = (usize, &DynamicRecipe)> {
++    let offset = recipe_book_dynamic_offset();
++    recipes
++        .iter()
++        .filter(|recipe| dynamic_recipe_has_book_display(recipe))
++        .enumerate()
++        .map(move |(index, recipe)| (offset + index, recipe))
++}
++
+ /// Clientbound packet that adds recipes to the client's recipe book.
+-/// `replace = true` means the client replaces its current recipe list.
++/// Display and group IDs always refer to the complete registered catalogue.
+ #[java_packet(RECIPE_BOOK_ADD)]
+ pub struct CRecipeBookAdd<'a> {
+     pub replace: bool,
+     pub dynamic_recipes: &'a [DynamicRecipe],
++    include_base: bool,
++    selection: Option<&'a RecipeSelection<'a>>,
+ }
+
+ impl<'a> CRecipeBookAdd<'a> {
+@@ -57,8 +107,38 @@ impl<'a> CRecipeBookAdd<'a> {
+         Self {
+             replace,
+             dynamic_recipes,
++            include_base: true,
++            selection: None,
+         }
+     }
++
++    #[must_use]
++    pub const fn select(
++        replace: bool,
++        include_base: bool,
++        dynamic_recipes: &'a [DynamicRecipe],
++        selection: &'a RecipeSelection<'a>,
++    ) -> Self {
++        Self {
++            replace,
++            dynamic_recipes,
++            include_base,
++            selection: Some(selection),
++        }
++    }
++
++    fn visibility(&self, id: usize, recipe: &DynamicRecipe) -> RecipeBookVisibility {
++        self.selection.map_or_else(
++            || {
++                if self.replace {
++                    RecipeBookVisibility::Known
++                } else {
++                    RecipeBookVisibility::Highlighted
++                }
++            },
++            |selection| selection(id, recipe),
++        )
++    }
+ }
+
+ fn write_item_slot_display(
+@@ -291,11 +371,7 @@ fn write_optional_var_int(write: &mut impl Write, value: Option<i32>) -> Result<
+     Ok(())
+ }
+ const fn entry_flags(replace: bool, notification: bool, highlight: bool) -> u8 {
+-    if replace {
+-        return 0;
+-    }
+-
+-    (if notification {
++    (if notification && !replace {
+         ENTRY_FLAG_NOTIFICATION
+     } else {
+         0
+@@ -504,23 +580,15 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+         let campfire = Item::from_registry_key("campfire")
+             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
+
+-        // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
+-        let crafting_count: usize = RECIPES_CRAFTING
+-            .iter()
+-            .filter(|r| {
+-                !matches!(
+-                    r,
+-                    CraftingRecipeTypes::CraftingSpecial(_)
+-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+-                )
+-            })
+-            .count();
+-        let dynamic_count = self
+-            .dynamic_recipes
+-            .iter()
+-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
++        let base_count = if self.include_base {
++            recipe_book_dynamic_offset()
++        } else {
++            0
++        };
++        let dynamic_count = dynamic_recipe_book_entries(self.dynamic_recipes)
++            .filter(|(id, recipe)| self.visibility(*id, recipe) != RecipeBookVisibility::Hidden)
+             .count();
+-        let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
++        let total = base_count + dynamic_count;
+
+         // Entry count (VarInt)
+         write.write_var_int(&VarInt(total as i32))?;
+@@ -531,7 +599,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+         let highlight = !self.replace;
+
+         // Write crafting recipes
+-        for recipe in RECIPES_CRAFTING {
++        for recipe in RECIPES_CRAFTING.iter().filter(|r| crafting_has_display(r)) {
+             let (group, notification) = match recipe {
+                 CraftingRecipeTypes::CraftingShaped {
+                     group,
+@@ -547,23 +615,23 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+             };
+             let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
+             let flags = entry_flags(self.replace, notification, highlight);
+-            let written = write_entry(
+-                &mut write,
+-                display_id,
+-                *version,
+-                group_id,
+-                flags,
+-                crafting_table,
+-                furnace,
+-                blast_furnace,
+-                smoker,
+-                campfire,
+-                Some(recipe),
+-                None,
+-            )?;
+-            if written {
+-                display_id += 1;
++            if self.include_base {
++                write_entry(
++                    &mut write,
++                    display_id,
++                    *version,
++                    group_id,
++                    flags,
++                    crafting_table,
++                    furnace,
++                    blast_furnace,
++                    smoker,
++                    campfire,
++                    Some(recipe),
++                    None,
++                )?;
+             }
++            display_id += 1;
+         }
+
+         // Write cooking recipes
+@@ -593,25 +661,30 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                 group.map(Cow::Borrowed),
+             );
+             let flags = entry_flags(self.replace, true, highlight);
+-            write_entry(
+-                &mut write,
+-                display_id,
+-                *version,
+-                group_id,
+-                flags,
+-                crafting_table,
+-                furnace,
+-                blast_furnace,
+-                smoker,
+-                campfire,
+-                None,
+-                Some((recipe, book_category)),
+-            )?;
++            if self.include_base {
++                write_entry(
++                    &mut write,
++                    display_id,
++                    *version,
++                    group_id,
++                    flags,
++                    crafting_table,
++                    furnace,
++                    blast_furnace,
++                    smoker,
++                    campfire,
++                    None,
++                    Some((recipe, book_category)),
++                )?;
++            }
+             display_id += 1;
+         }
+
+         // Write dynamic recipes
+-        for recipe in self.dynamic_recipes {
++        for (id, recipe) in dynamic_recipe_book_entries(self.dynamic_recipes) {
++            let visibility = self.visibility(id, recipe);
++            let highlight = visibility == RecipeBookVisibility::Highlighted;
++            let display_id = id as i32;
+             match recipe {
+                 DynamicRecipe::Crafting(crafting) => {
+                     let (group, flags) = match crafting {
+@@ -630,15 +703,17 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                     };
+                     let group_id =
+                         resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
+-                    write_dynamic_crafting_entry(
+-                        &mut write,
+-                        display_id,
+-                        *version,
+-                        group_id,
+-                        flags,
+-                        crafting_table,
+-                        crafting,
+-                    )?;
++                    if visibility != RecipeBookVisibility::Hidden {
++                        write_dynamic_crafting_entry(
++                            &mut write,
++                            display_id,
++                            *version,
++                            group_id,
++                            flags,
++                            crafting_table,
++                            crafting,
++                        )?;
++                    }
+                 }
+                 DynamicRecipe::Cooking(cooking) => {
+                     let (book_category, group, owned_cooking) = match cooking {
+@@ -680,16 +755,18 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                     let group_id =
+                         resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
+                     let flags = entry_flags(self.replace, true, highlight);
+-                    write_dynamic_cooking_entry(
+-                        &mut write,
+-                        display_id,
+-                        *version,
+-                        group_id,
+-                        flags,
+-                        station,
+-                        owned_cooking,
+-                        book_category,
+-                    )?;
++                    if visibility != RecipeBookVisibility::Hidden {
++                        write_dynamic_cooking_entry(
++                            &mut write,
++                            display_id,
++                            *version,
++                            group_id,
++                            flags,
++                            station,
++                            owned_cooking,
++                            book_category,
++                        )?;
++                    }
+                 }
+                 DynamicRecipe::Brewing(_)
+                 | DynamicRecipe::Stonecutting(_)
+@@ -700,7 +777,6 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                     continue;
+                 }
+             }
+-            display_id += 1;
+         }
+
+         // replace flag
+@@ -980,4 +1056,56 @@ mod tests {
+             packet.write_packet_data(Vec::new(), &version).unwrap();
+         }
+     }
++    use crate::codec::recipe::{
++        OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSpecialCraftingRecipe,
++    };
++    use pumpkin_data::packet::CURRENT_MC_VERSION;
++
++    fn crafting(id: &str) -> DynamicRecipe {
++        DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
++            recipe_id: Some(id.into()),
++            category: RecipeCategoryTypes::Misc,
++            group: Some("example:group".into()),
++            ingredients: vec![OwnedRecipeIngredient::Simple("feather".into())],
++            result: OwnedRecipeResult {
++                item_id: "paper".into(),
++                count: 1,
++                stack: None,
++            },
++        })
++    }
++
++    #[test]
++    fn selected_recipes_keep_their_catalogue_display_id() {
++        let recipes = [
++            crafting("example:hidden"),
++            DynamicRecipe::SpecialCrafting(OwnedSpecialCraftingRecipe {
++                recipe_id: "example:no_display".into(),
++                category: RecipeCategoryTypes::Misc,
++            }),
++            crafting("example:visible"),
++        ];
++        let selection = |_, recipe: &DynamicRecipe| {
++            if recipe.recipe_id() == Some("example:visible") {
++                RecipeBookVisibility::Highlighted
++            } else {
++                RecipeBookVisibility::Hidden
++            }
++        };
++        let mut bytes = Vec::new();
++        CRecipeBookAdd::select(false, false, &recipes, &selection)
++            .write_packet_data(&mut bytes, &CURRENT_MC_VERSION)
++            .unwrap();
++        let mut input = bytes.as_slice();
++        assert_eq!(VarInt::decode(&mut input).unwrap().0, 1);
++        assert_eq!(
++            VarInt::decode(&mut input).unwrap().0 as usize,
++            recipe_book_dynamic_offset() + 1
++        );
++        assert_eq!(
++            bytes[bytes.len() - 2],
++            ENTRY_FLAG_HIGHLIGHT | ENTRY_FLAG_NOTIFICATION
++        );
++        assert_eq!(bytes.last(), Some(&0));
++    }
+ }

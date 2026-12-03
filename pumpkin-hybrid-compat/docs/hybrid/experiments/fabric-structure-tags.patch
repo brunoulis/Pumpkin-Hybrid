@@ -1,30 +1,25 @@
 diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
 --- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
 +++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
-@@ -79,9 +79,17 @@
-     let tag_names = |key: RegistryKey| tag::get_latest_map(key).keys().map(|tag| format!("#{tag}"));
+@@ -79,9 +79,12 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
+     let tags = |key: RegistryKey| tag::get_latest_map(key).keys().copied();
 
      if *registry == STRUCTURE_REGISTRY {
 -        let structures = pumpkin_data::structure_registry::names().map(str::to_owned);
 +        use pumpkin_data::structure_registry;
 +        let structures = structure_registry::names().map(str::to_owned);
 +        let runtime_tags = structure_registry::tag_names()
-+            .filter(|name| !tag::get_latest_map(RegistryKey::WorldgenStructure).contains_key(name))
-+            .map(|name| format!("#{name}"));
++            .filter(|name| !tag::get_latest_map(RegistryKey::WorldgenStructure).contains_key(name));
          builder
--            .filter_and_suggest_iter(structures.chain(tag_names(RegistryKey::WorldgenStructure)))
-+            .filter_and_suggest_iter(
-+                structures
-+                    .chain(tag_names(RegistryKey::WorldgenStructure))
-+                    .chain(runtime_tags),
-+            )
+-            .filter_and_suggest_tags(tags(RegistryKey::WorldgenStructure))
++            .filter_and_suggest_tags(tags(RegistryKey::WorldgenStructure).chain(runtime_tags))
+             .filter_and_suggest_iter(structures)
              .build()
      } else if *registry == BIOME_REGISTRY {
-         let biomes = pumpkin_data::biome_registry::suggestions();
 diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
 --- a/crates/pumpkin-data/build.rs
 +++ b/crates/pumpkin-data/build.rs
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      write_tag_references(&data, "block")?;
      write_tag_references(&data, "item")?;
      write_tag_references(&data, "entity_type")?;
@@ -32,7 +27,7 @@ diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
      Ok(())
  }
 
-@@ -60,7 +61,7 @@
+@@ -60,7 +61,7 @@ fn write_tag_references(data_dir: &Path, registry: &str) -> Result<(), Box<dyn s
      let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
      let edges: Vec<_> = edges.into_iter().collect();
      fs::write(
@@ -44,7 +39,7 @@ diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
 diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
 --- a/crates/pumpkin-data/src/lib.rs
 +++ b/crates/pumpkin-data/src/lib.rs
-@@ -314,6 +314,12 @@
+@@ -312,6 +312,12 @@ pub mod tag {
          {
              return Some(&tag.names);
          }
@@ -60,11 +55,10 @@ diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
 diff --git a/crates/pumpkin-data/src/structure_registry.rs b/crates/pumpkin-data/src/structure_registry.rs
 --- a/crates/pumpkin-data/src/structure_registry.rs
 +++ b/crates/pumpkin-data/src/structure_registry.rs
-@@ -8,6 +8,33 @@
- }
+@@ -9,6 +9,33 @@ pub struct Registration {
 
  static REGISTRY: OnceLock<BTreeMap<String, Registration>> = OnceLock::new();
-+
+
 +/// Parent structure tags and their direct references in Pumpkin's shipped data.
 +pub const VANILLA_TAG_REFERENCES: &[(&str, &str)] = include!(concat!(
 +    env!("OUT_DIR"),
@@ -91,6 +85,7 @@ diff --git a/crates/pumpkin-data/src/structure_registry.rs b/crates/pumpkin-data
 +        .into_iter()
 +        .flat_map(|tags| tags.keys().map(String::as_str))
 +}
-
++
  pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
      let mut registry = BTreeMap::new();
+     for (name, entry) in entries {

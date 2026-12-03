@@ -8,18 +8,18 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
      atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering},
  };
 +use std::task::Poll;
- 
+
  use pumpkin_data::tracked_data;
  use pumpkin_nbt::compound::NbtCompound;
-@@ -9,6 +11,7 @@
+@@ -9,6 +11,7 @@ use pumpkin_util::{
      PermissionLvl, math::vector2::Vector2, text::TextComponent, version::JavaMinecraftVersion,
  };
- 
-+use super::MinecartEntity;
+
++use super::AbstractMinecart;
  use crate::{
      block::entities::command_block::CommandBlockEntity,
      command::{
-@@ -16,27 +19,34 @@
+@@ -16,28 +19,35 @@ use crate::{
          context::command_source::{ResultValueTaker, ReturnValue, ReturnValueCallable},
          errors::command_syntax_error::CommandSyntaxError,
      },
@@ -27,12 +27,12 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
 +    entity::{Entity, player::Player},
      world::World,
  };
- 
+
 -struct SuccessCounter {
 -    count: Arc<AtomicI32>,
 -}
 +struct SuccessCounter(AtomicI32);
- 
+
  impl ReturnValueCallable for SuccessCounter {
      fn call(&self, value: ReturnValue) -> Result<(), CommandSyntaxError> {
          if value.success_value() {
@@ -42,7 +42,7 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
          Ok(())
      }
  }
- 
+
 +struct ActiveCommand<'a>(&'a AtomicBool);
 +
 +impl Drop for ActiveCommand<'_> {
@@ -54,12 +54,13 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
  /// Vanilla `MinecartCommandBlock` + `BaseCommandBlock`.
  pub struct CommandBlockMinecart {
      tick_count: AtomicI32,
+     /// Not saved, so the cooldown starts over on load (MC-121903).
      last_activated: AtomicI32,
 +    executing: AtomicBool,
      last_execution: AtomicI64,
      update_last_execution: AtomicBool,
      success_count: AtomicI32,
-@@ -54,6 +64,7 @@
+@@ -55,6 +65,7 @@ impl CommandBlockMinecart {
          Self {
              tick_count: AtomicI32::new(0),
              last_activated: AtomicI32::new(0),
@@ -67,8 +68,8 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
              last_execution: AtomicI64::new(Self::NO_LAST_EXECUTION),
              update_last_execution: AtomicBool::new(true),
              success_count: AtomicI32::new(0),
-@@ -150,7 +161,9 @@
- 
+@@ -151,7 +162,9 @@ impl CommandBlockMinecart {
+
      pub fn perform_command(&self, entity: &Entity, world: &Arc<World>) -> bool {
          let game_time = world.get_world_age();
 -        if game_time == self.last_execution.load(Ordering::Relaxed) {
@@ -77,10 +78,10 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
 +        {
              return false;
          }
- 
-@@ -163,68 +176,123 @@
+
+@@ -164,68 +177,123 @@ impl CommandBlockMinecart {
          }
- 
+
          self.success_count.store(0, Ordering::Relaxed);
 -        if world.level_info.load().game_rules.command_blocks_work && !command.is_empty() {
 -            self.set_last_output(None);
@@ -152,7 +153,7 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
 +                let world = world.clone();
 +                let command_server = server.clone();
 +                server.run_command_task(async move {
-+                    let Some(minecart) = cart.cast_any().downcast_ref::<MinecartEntity>() else {
++                    let Some(minecart) = cart.cast_any().downcast_ref::<AbstractMinecart>() else {
 +                        return;
 +                    };
 +                    let Some(command_block) = minecart.command_block() else {
@@ -221,7 +222,7 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
 +        }
          true
      }
- 
+
 +    async fn execute(
 +        &self,
 +        world: &Arc<World>,
@@ -255,9 +256,9 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
      pub(super) fn interact(player: &Player) -> bool {
          player.is_creative() && player.permission_lvl.load() >= PermissionLvl::Two
      }
-@@ -266,13 +334,25 @@
+@@ -267,13 +335,25 @@ impl CommandBlockMinecart {
      }
- 
+
      pub(super) fn read_nbt(&self, entity: &Entity, nbt: &NbtCompound) {
 -        *self
 -            .command
@@ -288,7 +289,7 @@ diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/
          *self
              .custom_name
              .lock()
-@@ -302,3 +382,64 @@
+@@ -303,3 +383,64 @@ impl CommandBlockMinecart {
          self.on_updated(entity);
      }
  }

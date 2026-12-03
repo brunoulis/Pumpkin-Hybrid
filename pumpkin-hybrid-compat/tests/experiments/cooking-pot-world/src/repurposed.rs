@@ -512,7 +512,7 @@ fn assemble(
     let mut random = create_chunk_random(context.seed, context.chunk_x, context.chunk_z);
     let rotation = Rotation::from_index(random.next_bounded_i32(4) as u8);
     let pool = TemplatePool::discover(&structure.start_pool)?;
-    if pool.elements.is_empty() {
+    if pool.elements().is_empty() {
         tracing::warn!("Repurposed Structures: Empty or nonexistent start pool in structure: {}", definition.id);
         return None;
     }
@@ -1010,7 +1010,7 @@ impl Assembler<'_> {
                 tracing::warn!("Repurposed Structures: Empty or nonexistent pool: {}", jigsaw.pool);
                 continue;
             };
-            if pool.elements.is_empty() && jigsaw.pool != "minecraft:empty" {
+            if pool.elements().is_empty() && jigsaw.pool != "minecraft:empty" {
                 tracing::warn!("Repurposed Structures: Empty or nonexistent pool: {}", jigsaw.pool);
                 continue;
             }
@@ -1025,7 +1025,7 @@ impl Assembler<'_> {
                 (octree, top)
             };
             if depth != self.max_depth {
-                let candidates: Vec<Arc<PoolElement>> = pool.elements.clone();
+                let candidates: Vec<Arc<PoolElement>> = pool.elements().to_vec();
                 if self.process(context, candidates, hack, &jigsaw, target, piece_min_y, index, octree_to_use, depth, bounds_top, false, queue) {
                     continue;
                 }
@@ -1034,7 +1034,7 @@ impl Assembler<'_> {
                 continue;
             };
             let ignore = self.ignore_bounds.contains(&fallback.id);
-            self.process(context, fallback.elements.clone(), hack, &jigsaw, target, piece_min_y, index, octree_to_use, depth, bounds_top, ignore, queue);
+            self.process(context, fallback.elements().to_vec(), hack, &jigsaw, target, piece_min_y, index, octree_to_use, depth, bounds_top, ignore, queue);
         }
     }
 

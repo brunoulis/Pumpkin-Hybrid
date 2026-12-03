@@ -42,7 +42,7 @@ diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/en
 diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
 --- a/crates/pumpkin-core/src/entity/mod.rs
 +++ b/crates/pumpkin-core/src/entity/mod.rs
-@@ -418,7 +418,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+@@ -416,7 +416,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
          pitch: Option<f32>,
          world: Arc<World>,
      ) {
@@ -53,7 +53,7 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
      }
 
      fn is_pushed_by_fluids(&self) -> bool {
-@@ -3730,6 +3732,7 @@ impl Entity {
+@@ -3767,6 +3769,7 @@ impl Entity {
                  let portal_type = portal_processor.portal_type;
                  let dest_world_opt = portal_processor.destination_world.clone();
                  let src_portal = portal_processor.source_portal.clone();
@@ -61,7 +61,7 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
                  let entity_id = self.entity_id;
                  let yaw = self.yaw.load();
 
-@@ -3744,6 +3747,7 @@ impl Entity {
+@@ -3781,6 +3784,7 @@ impl Entity {
                                  dest_world_opt,
                                  entity_arc.as_ref(),
                                  src_portal.as_ref(),
@@ -69,7 +69,7 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
                              )
                              .await;
 
-@@ -3863,7 +3867,32 @@ impl Entity {
+@@ -3898,7 +3902,32 @@ impl Entity {
                  PortalType::Nether
              };
 
@@ -102,7 +102,7 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
 
              let (block, state) = world.get_block_and_state(&pos);
              let source_axis = (block == &pumpkin_data::Block::NETHER_PORTAL).then(|| {
-@@ -6534,6 +6563,41 @@ impl Entity {
+@@ -6736,6 +6765,41 @@ impl Entity {
      }
  }
 
@@ -147,75 +147,25 @@ diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/ent
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -307,6 +307,8 @@ pub struct World {
-     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
-     forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+@@ -349,6 +349,8 @@ pub struct World {
+     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
+     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
 +    /// Chunks holding a vanilla portal ticket and the ticks it has left.
 +    portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
-     chunk_ticket_file: Option<Arc<tokio::sync::Mutex<ChunkTicketFile>>>,
      /// Block entities indexed by chunk, so ticking only visits the currently
      /// active chunks instead of scanning every loaded block entity each tick.
-@@ -517,6 +519,7 @@ impl World {
-             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
+     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+@@ -551,6 +553,7 @@ impl World {
+             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
              forced_chunks: std::sync::Mutex::new(forced_chunks),
-             game_test_forced_chunks: std::sync::Mutex::default(),
+             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
 +            portal_tickets: std::sync::Mutex::default(),
-             chunk_ticket_file: chunk_ticket_file
-                 .map(|file| Arc::new(tokio::sync::Mutex::new(file))),
              server,
-@@ -715,6 +718,13 @@ impl World {
-                 .iter()
-                 .copied(),
-         );
-+        forced_chunks.extend(
-+            self.portal_tickets
-+                .lock()
-+                .unwrap_or_else(std::sync::PoisonError::into_inner)
-+                .keys()
-+                .flat_map(|&chunk| Self::portal_ticket_area(chunk)),
-+        );
-         let mut active_chunks = self
-             .active_chunks
-             .write()
-@@ -807,7 +817,11 @@ impl World {
-             }
-             self.migrate_pending_block_entities(pos);
-             if let Some(extension) = block_tick_extension::get()
--                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
-+                && let Some(chunk) = self
-+                    .level
-+                    .loaded_chunks
-+                    .get(&pos)
-+                    .map(|entry| entry.clone())
-             {
-                 extension.chunk_activated(self, &chunk);
-             }
-@@ -1915,6 +1929,7 @@ impl World {
-
-         self.flush_block_updates();
-         self.flush_synced_block_events();
-+        self.tick_portal_tickets();
-         self.update_active_chunks();
-         self.poll_forced_entities();
-         self.process_poi_chunks();
-@@ -2432,8 +2447,12 @@ impl World {
-                                 .await
-                                 {
-                                     Ok(Ok(())) => {}
--                                    Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
--                                    Err(error) => error!("Scoreboard autosave task failed: {error}"),
-+                                    Ok(Err(error)) => {
-+                                        error!("Failed to autosave scoreboard.dat: {error}")
-+                                    }
-+                                    Err(error) => {
-+                                        error!("Scoreboard autosave task failed: {error}")
-+                                    }
-                                 }
-                                 if let Some(server) = world.server.upgrade()
-                                     && let Err(error) = server.save_command_storage().await
-@@ -5062,6 +5081,77 @@ impl World {
-         sleeping_player_count >= required_sleeping
+             block_entities: DashMap::new(),
+             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
+@@ -563,6 +566,94 @@ impl World {
+         }
      }
 
 +    /// Chunks a portal ticket keeps entity-ticking: vanilla ticket level 30 reaches one chunk out.
@@ -243,19 +193,18 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
 +                .chunk_loading
 +                .lock()
 +                .unwrap_or_else(std::sync::PoisonError::into_inner);
-+            loading.add_ticket(chunk, ChunkLoading::get_level_from_simulation_distance(3));
++            loading.add_ticket(
++                chunk,
++                pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(3),
++            );
 +            loading.send_change();
 +        }
-+        let area = Self::portal_ticket_area(chunk);
-+        self.mark_entity_chunks_watched(&area);
-+        self.forced_entity_loads
-+            .lock()
-+            .unwrap_or_else(std::sync::PoisonError::into_inner)
-+            .pending
-+            .extend(area);
++        // The ticket area counts as a watcher, so its entities stay loaded until it expires.
++        self.level
++            .mark_chunks_as_newly_watched(&Self::portal_ticket_area(chunk));
 +    }
 +
-+    fn tick_portal_tickets(&self) {
++    fn tick_portal_tickets(self: &Arc<Self>) {
 +        let expired: Vec<_> = {
 +            let mut tickets = self
 +                .portal_tickets
@@ -275,24 +224,103 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
 +        if expired.is_empty() {
 +            return;
 +        }
-+        let mut loading = self
-+            .level
-+            .chunk_loading
-+            .lock()
-+            .unwrap_or_else(std::sync::PoisonError::into_inner);
-+        for chunk in expired {
-+            loading.remove_ticket(chunk, ChunkLoading::get_level_from_simulation_distance(3));
-+            for watched in Self::portal_ticket_area(chunk) {
-+                self.level.mark_chunk_as_not_watched(watched);
++        {
++            let mut loading = self
++                .level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            for &chunk in &expired {
++                loading.remove_ticket(
++                    chunk,
++                    pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(
++                        3,
++                    ),
++                );
 +            }
++            loading.send_change();
 +        }
-+        loading.send_change();
++        let chunks_to_clean = self.level.mark_chunks_as_not_watched(
++            expired
++                .into_iter()
++                .flat_map(Self::portal_ticket_area),
++        );
++        if !chunks_to_clean.is_empty()
++            && let Some(server) = self.server.upgrade()
++        {
++            let world = self.clone();
++            server.spawn_task(async move {
++                world.remove_entities_in_chunks(&chunks_to_clean).await;
++                world.level.clean_entity_chunks(&chunks_to_clean);
++            });
++        }
 +    }
 +
-     fn mark_entity_chunks_watched(&self, chunks: &[Vector2<i32>]) {
-         self.with_entity_snapshot(|| self.level.mark_chunks_as_newly_watched(chunks));
-     }
-@@ -6900,7 +6990,11 @@ impl World {
+     fn valid_forced_chunk(chunk: Vector2<i32>) -> bool {
+         let (Some(x), Some(z)) = (chunk.x.checked_mul(16), chunk.y.checked_mul(16)) else {
+             return false;
+@@ -696,6 +787,13 @@ impl World {
+                 .keys()
+                 .copied(),
+         );
++        forced_chunks.extend(
++            self.portal_tickets
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .keys()
++                .flat_map(|&chunk| Self::portal_ticket_area(chunk)),
++        );
+         let mut tracker = self
+             .active_chunk_tracker
+             .lock()
+@@ -798,7 +896,11 @@ impl World {
+             }
+             self.migrate_pending_block_entities(pos);
+             if let Some(extension) = block_tick_extension::get()
+-                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
++                && let Some(chunk) = self
++                    .level
++                    .loaded_chunks
++                    .get(&pos)
++                    .map(|entry| entry.clone())
+             {
+                 extension.chunk_activated(self, &chunk);
+             }
+@@ -835,7 +937,13 @@ impl World {
+                             .game_test_forced_chunks
+                             .lock()
+                             .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                            .contains_key(&pos);
++                            .contains_key(&pos)
++                        || world
++                            .portal_tickets
++                            .lock()
++                            .unwrap_or_else(std::sync::PoisonError::into_inner)
++                            .keys()
++                            .any(|&chunk| Self::portal_ticket_area(chunk).contains(&pos));
+                     if still_forced {
+                         world.activate_entity_chunk(&chunk);
+                     }
+@@ -1974,6 +2082,7 @@ impl World {
+             player.process_inbound_packets();
+         });
+         let packet_elapsed = t_packets.elapsed();
++        self.tick_portal_tickets();
+         self.update_active_chunks();
+         self.tick_environment();
+         let mut raids = {
+@@ -2571,7 +2680,9 @@ impl World {
+                             .await
+                             {
+                                 Ok(Ok(())) => {}
+-                                Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
++                                Ok(Err(error)) => {
++                                    error!("Failed to autosave scoreboard.dat: {error}")
++                                }
+                                 Err(error) => error!("Scoreboard autosave task failed: {error}"),
+                             }
+                             if let Some(server) = world.server.upgrade()
+@@ -7148,7 +7259,11 @@ impl World {
      /// biome source's biome (`getUncachedNoiseBiome`) instead of a placeholder.
      /// shortcut: builds a sampler per unloaded lookup; cache one per world before using it on hot paths.
      pub fn command_biome(&self, position: &BlockPos) -> &'static Biome {
@@ -305,7 +333,7 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
              return self.get_biome(position);
          }
          let generator = self.level.world_gen.load();
-diff --git a/after/crates/pumpkin-core/src/world/portal/extension.rs b/crates/pumpkin-core/src/world/portal/extension.rs
+diff --git a/crates/pumpkin-core/src/world/portal/extension.rs b/crates/pumpkin-core/src/world/portal/extension.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/pumpkin-core/src/world/portal/extension.rs
@@ -403,7 +431,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
      ) -> Option<TeleportTransition> {
          match self {
              Self::End => {
-@@ -196,12 +198,35 @@ impl PortalType {
+@@ -197,12 +199,35 @@ impl PortalType {
                      BlockPos::new(clamped_x, pos.y.floor() as i32, clamped_z);
                  let source_portal_axis = source_portal.map_or(HorizontalAxis::X, |p| p.axis);
 
@@ -441,7 +469,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                      for dx in -1..=1 {
                          for dz in -1..=1 {
                              let chunk_pos = Vector2::new(center_chunk.x + dx, center_chunk.y + dz);
-@@ -213,8 +238,12 @@ impl PortalType {
+@@ -214,8 +239,12 @@ impl PortalType {
                          &dest_world,
                          approximate_exit_pos,
                          source_portal_axis,
@@ -454,7 +482,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                          exit_portal = Some(PortalSearchResult {
                              lower_corner: build_pos,
                              axis,
-@@ -224,6 +253,7 @@ impl PortalType {
+@@ -225,6 +254,7 @@ impl PortalType {
                      }
                  }
 
@@ -462,7 +490,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                  let (final_pos, yaw) = exit_portal.map_or_else(
                      || (approximate_exit_pos.0.to_f64(), None),
                      |exit_portal| {
-@@ -249,6 +279,19 @@ impl PortalType {
+@@ -250,6 +280,19 @@ impl PortalType {
                      },
                  );
 
@@ -482,7 +510,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                  Some(TeleportTransition {
                      new_world: dest_world,
                      position: final_pos,
-@@ -274,6 +317,8 @@ pub struct PortalProcessor {
+@@ -275,6 +318,8 @@ pub struct PortalProcessor {
      pub inside_portal_this_tick: bool,
      pub destination_world: Arc<World>,
      pub source_portal: Option<SourcePortalInfo>,
@@ -491,7 +519,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
  }
 
  impl PortalProcessor {
-@@ -289,6 +334,7 @@ impl PortalProcessor {
+@@ -290,6 +335,7 @@ impl PortalProcessor {
              inside_portal_this_tick: true,
              destination_world,
              source_portal: None,

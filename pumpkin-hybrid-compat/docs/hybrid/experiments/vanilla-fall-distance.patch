@@ -1,27 +1,29 @@
 diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
 --- a/crates/pumpkin-core/src/entity/living.rs
 +++ b/crates/pumpkin-core/src/entity/living.rs
-@@ -2574,6 +2574,19 @@ impl LivingEntity {
+@@ -2681,8 +2681,19 @@ impl LivingEntity {
          {
              return;
          }
+-        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
+-        // check, so it counts towards the fall.
 +        // Vanilla `checkFallDamage` adds this tick's drop before it lands, so the last step of
 +        // the fall counts too.
 +        if height_difference < 0.0 {
 +            let new_fall_distance = if !self.should_prevent_fall_damage()
 +                && !self.should_prevent_fall_damage_in_area()
 +            {
-+                let distance = self.fall_distance.load();
-+                distance - (height_difference as f32)
++                let distance = self.entity.fall_distance.load();
++                distance - f64::from(height_difference as f32)
 +            } else {
-+                0f32
++                0.0
 +            };
-+            self.fall_distance.store(new_fall_distance);
++            self.entity.fall_distance.store(new_fall_distance);
 +        }
          if ground {
-             let fall_distance = self.fall_distance.swap(0.0);
+             let fall_distance = self.entity.fall_distance.swap(0.0);
              if fall_distance > 0.0 {
-@@ -2602,16 +2615,6 @@ impl LivingEntity {
+@@ -2711,16 +2722,6 @@ impl LivingEntity {
              world
                  .block_registry
                  .on_landed_upon(block, &world, fall_distance, caller);
@@ -29,12 +31,12 @@ diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/
 -            let new_fall_distance = if !self.should_prevent_fall_damage()
 -                && !self.should_prevent_fall_damage_in_area()
 -            {
--                let distance = self.fall_distance.load();
--                distance - (height_difference as f32)
+-                let distance = self.entity.fall_distance.load();
+-                distance - f64::from(height_difference as f32)
 -            } else {
--                0f32
+-                0.0
 -            };
--            self.fall_distance.store(new_fall_distance);
+-            self.entity.fall_distance.store(new_fall_distance);
          }
      }
 

@@ -1,6 +1,6 @@
 use pumpkin_core::{
     plugin::{
-        BoxFuture, EventHandler,
+        BoxFuture, EventRwHandler,
         api::{
             Context, EventPriority, Plugin, PluginFuture,
             player::player_custom_payload::PlayerCustomPayloadEvent,
@@ -40,18 +40,17 @@ struct RebornPayload;
 impl Plugin for RebornPayload {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            context.register_event::<PlayerCustomPayloadEvent, _>(
+            context.register_event_blocking::<PlayerCustomPayloadEvent, _>(
                 Arc::new(Self),
                 EventPriority::Normal,
-                true,
             );
             Ok(())
         })
     }
 }
 
-impl EventHandler<PlayerCustomPayloadEvent> for RebornPayload {
-    fn handle_blocking<'a>(
+impl EventRwHandler<PlayerCustomPayloadEvent> for RebornPayload {
+    fn handle<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerCustomPayloadEvent,

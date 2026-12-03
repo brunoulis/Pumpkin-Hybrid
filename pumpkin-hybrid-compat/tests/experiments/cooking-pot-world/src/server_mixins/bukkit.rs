@@ -26,7 +26,7 @@ use pumpkin_core::{
     },
     entity::{EntityBase, player::Player},
     plugin::{
-        BoxFuture, EventHandler,
+        BoxFuture, EventRwHandler,
         api::{
             Context, Plugin, PluginFuture,
             events::{
@@ -1706,13 +1706,13 @@ fn posted(class: &'static str, player: &Arc<Player>, message: Option<String>) ->
 /// drops a plugin's handlers when it unloads; only the first enabled plugin's run them.
 fn register_events_for(context: &Context, index: usize) {
     use pumpkin_core::plugin::api::EventPriority;
-    context.register_event::<PlayerJoinEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<PlayerLeaveEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<PlayerMoveEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<PlayerRespawnEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<PlayerDeathEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<ServerTickEndEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
-    context.register_event::<PlayerChatEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
+    context.register_event_blocking::<PlayerJoinEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<PlayerLeaveEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<PlayerMoveEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<PlayerRespawnEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<PlayerDeathEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<ServerTickEndEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
+    context.register_event_blocking::<PlayerChatEvent, _>(Arc::new(Events(index)), EventPriority::Normal);
 }
 
 /// Whether `index` is the first enabled plugin, whose handlers fire the events.
@@ -1741,8 +1741,8 @@ fn message_back(posted: &Posted, before: &str, text: &mut TextComponent, cancell
     }
 }
 
-impl EventHandler<PlayerJoinEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerJoinEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerJoinEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerJoinEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(JOIN) {
                 return;
@@ -1755,8 +1755,8 @@ impl EventHandler<PlayerJoinEvent> for Events {
     }
 }
 
-impl EventHandler<PlayerLeaveEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerLeaveEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerLeaveEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerLeaveEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(QUIT) {
                 return;
@@ -1769,8 +1769,8 @@ impl EventHandler<PlayerLeaveEvent> for Events {
     }
 }
 
-impl EventHandler<PlayerDeathEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerDeathEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerDeathEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerDeathEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(DEATH) {
                 return;
@@ -1792,8 +1792,8 @@ impl EventHandler<PlayerDeathEvent> for Events {
 /// text the client shows with its colours.
 // shortcut: the event runs on the server's thread, not asynchronously; `getRecipients` and
 // `setFormat` are not served.
-impl EventHandler<PlayerChatEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerChatEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerChatEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerChatEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(CHAT) {
                 return;
@@ -1810,8 +1810,8 @@ impl EventHandler<PlayerChatEvent> for Events {
     }
 }
 
-impl EventHandler<PlayerMoveEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerMoveEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerMoveEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerMoveEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(MOVE) {
                 return;
@@ -1836,8 +1836,8 @@ impl EventHandler<PlayerMoveEvent> for Events {
     }
 }
 
-impl EventHandler<PlayerRespawnEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerRespawnEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<PlayerRespawnEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerRespawnEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !leads(self.0) || !listens(RESPAWN) {
                 return;
@@ -1950,8 +1950,8 @@ fn run_tasks() {
     }
 }
 
-impl EventHandler<ServerTickEndEvent> for Events {
-    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, _event: &'a mut ServerTickEndEvent) -> BoxFuture<'a, ()> {
+impl EventRwHandler<ServerTickEndEvent> for Events {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, _event: &'a mut ServerTickEndEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if leads(self.0) {
                 run_tasks();

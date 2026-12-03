@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
-@@ -95,6 +95,7 @@
+@@ -112,6 +112,7 @@ pub enum PoolElementKind {
          resolved_template: Option<Arc<StructureTemplate>>,
          processors: ProcessorListRef,
          legacy: bool,
@@ -9,22 +9,23 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
      },
      List(Vec<Self>),
      Feature(pumpkin_data::placed_feature::PlacedFeature),
-@@ -129,12 +130,14 @@
+@@ -149,6 +150,7 @@ enum RawPoolElement {
          location: String,
          processors: RawProcessorList,
          projection: RawProjection,
 +        override_liquid_settings: Option<LiquidSettings>,
      },
-     #[serde(rename = "minecraft:legacy_single_pool_element")]
-     LegacySingle {
+     #[serde(
+         rename = "minecraft:legacy_single_pool_element",
+@@ -158,6 +160,7 @@ enum RawPoolElement {
          location: String,
          processors: RawProcessorList,
          projection: RawProjection,
 +        override_liquid_settings: Option<LiquidSettings>,
      },
-     #[serde(rename = "minecraft:list_pool_element")]
+     #[serde(rename = "minecraft:list_pool_element", alias = "list_pool_element")]
      List {
-@@ -177,6 +180,7 @@
+@@ -203,6 +206,7 @@ impl RawPoolElement {
          processors: RawProcessorList,
          projection: RawProjection,
          legacy: bool,
@@ -32,7 +33,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
      ) -> (PoolElementKind, JigsawProjection) {
          let processors = match processors {
              RawProcessorList::Named(name) => ProcessorListRef::Named(name),
-@@ -192,6 +196,7 @@
+@@ -218,6 +222,7 @@ impl RawPoolElement {
                  resolved_template,
                  processors,
                  legacy,
@@ -40,7 +41,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
              },
              projection.into(),
          )
-@@ -204,12 +209,26 @@
+@@ -230,12 +235,26 @@ impl RawPoolElement {
                  location,
                  processors,
                  projection,
@@ -69,7 +70,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
              Self::List {
                  elements,
                  projection,
-@@ -260,11 +279,23 @@
+@@ -286,11 +305,23 @@ impl PoolElement {
 
      pub fn for_each_template(
          &self,
@@ -95,7 +96,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
          ) {
              match kind {
                  PoolElementKind::Single {
-@@ -272,13 +303,20 @@
+@@ -298,13 +329,20 @@ impl PoolElement {
                      resolved_template,
                      processors,
                      legacy,
@@ -117,7 +118,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                      }
                  }
                  PoolElementKind::List(elements) => {
-@@ -567,6 +605,7 @@
+@@ -623,6 +661,7 @@ impl TemplatePool {
                      resolved_template: None,
                      processors: proc_ref,
                      legacy: *legacy,
@@ -125,7 +126,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                  }
              }
              pumpkin_data::template_pool::StaticPoolElementKind::List(elements) => {
-@@ -823,8 +862,8 @@
+@@ -880,8 +919,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
          let origin =
              pumpkin_util::math::vector3::Vector3::new(self.pos.0.x, self.pos.0.y, self.pos.0.z);
 
@@ -136,7 +137,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                  let corner = self.rotation.rotate_offset(
                      template.size.x.saturating_sub(1),
                      template.size.z.saturating_sub(1),
-@@ -847,7 +886,8 @@
+@@ -899,7 +938,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
                      (0, 0),
                      self.rotation,
                      legacy,
@@ -146,7 +147,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                      processors.as_ref(),
                      Some(chunk_box),
                  );
-@@ -858,7 +898,8 @@
+@@ -910,7 +950,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
                      self.rotation,
                      chunk_box,
                  );
@@ -156,7 +157,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
 
          if let Some(feature) = self.element.feature()
              && let Some(placed_feature) =
-@@ -885,7 +926,7 @@
+@@ -937,7 +978,7 @@ pub fn place_pool_element_templates(
 
      piece
          .element
@@ -165,7 +166,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
              let corner = piece.rotation.rotate_offset(
                  template.size.x.saturating_sub(1),
                  template.size.z.saturating_sub(1),
-@@ -908,7 +949,7 @@
+@@ -955,7 +996,7 @@ pub fn place_pool_element_templates(
                  (0, 0),
                  piece.rotation,
                  legacy,
@@ -174,7 +175,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                  processors.as_ref(),
                  chunk_box,
                  keep_jigsaws,
-@@ -1312,7 +1353,7 @@
+@@ -1388,7 +1429,7 @@ mod tests {
                      .as_any()
                      .downcast_ref::<PoolElementStructurePiece>()
                      .unwrap();
@@ -186,7 +187,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
-@@ -30,8 +30,10 @@
+@@ -30,9 +30,11 @@ impl DimensionPadding {
      pub const ZERO: Self = Self { top: 0, bottom: 0 };
  }
 
@@ -198,3 +199,4 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_pla
 +    #[serde(rename = "apply_waterlogging")]
      ApplyWaterlog,
  }
+

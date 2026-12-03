@@ -1,8 +1,8 @@
 diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
 --- a/crates/pumpkin-core/src/block/registry.rs
 +++ b/crates/pumpkin-core/src/block/registry.rs
-@@ -1374,7 +1374,11 @@ impl BlockRegistry {
-         fall_distance: f32,
+@@ -1372,7 +1372,11 @@ impl BlockRegistry {
+         fall_distance: f64,
          entity: &dyn EntityBase,
      ) {
 -        let pumpkin_block = self.get_pumpkin_block(block.id);
@@ -108,7 +108,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
          };
          let defaults: Vec<(String, String)> = info.registration.default_state.clone();
          let props: Vec<(&str, &str)> = defaults
-@@ -1299,7 +1312,7 @@ impl DynamicBlockRegistry {
+@@ -1321,7 +1334,7 @@ impl DynamicBlockRegistry {
                      state_flags
                  },
                  side_flags,
@@ -117,7 +117,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
                  sound_type: crate::block_properties::SOUND_TYPES
                      .iter()
                      .position(|sound| sound.name.eq_ignore_ascii_case(&reg.sound_type))
-@@ -1321,6 +1334,16 @@ impl DynamicBlockRegistry {
+@@ -1343,6 +1356,16 @@ impl DynamicBlockRegistry {
      pub fn register(
          &mut self,
          registration: BlockRegistration,
@@ -134,7 +134,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
      ) -> Result<&'static Block, BlockRegistrationError> {
          let registration = normalize(registration)?;
 
-@@ -1342,7 +1365,8 @@ impl DynamicBlockRegistry {
+@@ -1364,7 +1387,8 @@ impl DynamicBlockRegistry {
          let base = u16::try_from(base_state_id).map_err(|_| BlockRegistrationError::Full)?;
 
          let key: &'static str = leak_str(&registration.key);
@@ -144,7 +144,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
          // The last state id has to fit as well: all states of all blocks share the 16 bit ids.
          if base_state_id + usize::from(info.state_count) > STATE_ID_SPACE {
              return Err(BlockRegistrationError::OutOfStateIds(
-@@ -1361,16 +1385,20 @@ impl DynamicBlockRegistry {
+@@ -1383,16 +1407,20 @@ impl DynamicBlockRegistry {
              blast_resistance: info.registration.blast_resistance,
              map_color: info.registration.map_color,
              slipperiness: DEFAULT_SLIPPERINESS,
@@ -166,10 +166,10 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
 +                BlockDrops::LootTable(key) => Some(leak_str(key)),
 +                BlockDrops::SelfItem | BlockDrops::Nothing => None,
 +            },
+             property_slots: info.property_slots(),
          }));
          let info: &'static DynamicBlockInfo = Box::leak(Box::new(info));
-
-@@ -1631,10 +1659,18 @@ impl Block {
+@@ -1654,10 +1682,18 @@ impl Block {
      /// [`DynamicBlockRegistry::register`]. The block joins the tags of its definition.
      pub fn register_dynamic(
          registration: BlockRegistration,

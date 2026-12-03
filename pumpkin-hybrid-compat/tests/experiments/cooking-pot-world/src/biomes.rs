@@ -63,6 +63,7 @@ fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
                         r#type: kind.resource_name,
                         min_count,
                         max_count,
+                        weight: i32::try_from(mob.weight).unwrap_or(i32::MAX),
                     },
                 ))
             })

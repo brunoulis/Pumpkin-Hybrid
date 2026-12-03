@@ -1,48 +1,7 @@
-diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
---- a/crates/pumpkin-world/src/generation/proto_chunk.rs
-+++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
-@@ -1982,6 +1982,25 @@ impl BlockPlacer for ProtoChunk {
-     fn add_block_entity(&mut self, nbt: NbtCompound) {
-         self.add_block_entity(nbt);
-     }
-+
-+    fn height(
-+        &self,
-+        heightmap: crate::generation::structure::template::processor::HeightmapType,
-+        x: i32,
-+        z: i32,
-+    ) -> Option<i32> {
-+        use crate::generation::structure::template::processor::HeightmapType;
-+        Some(match heightmap {
-+            HeightmapType::WorldSurfaceWg => self.top_block_wg_height_exclusive(x, z),
-+            HeightmapType::WorldSurface => self.top_block_height_exclusive(x, z),
-+            HeightmapType::OceanFloorWg => self.ocean_floor_wg_height_exclusive(x, z),
-+            HeightmapType::OceanFloor => self.ocean_floor_height_exclusive(x, z),
-+            HeightmapType::MotionBlocking => self.top_motion_blocking_block_height_exclusive(x, z),
-+            HeightmapType::MotionBlockingNoLeaves => {
-+                self.top_motion_blocking_block_no_leaves_height_exclusive(x, z)
-+            }
-+        })
-+    }
- }
-
- impl GenerationCache for ProtoChunk {
 diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
 --- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
-@@ -61,6 +61,11 @@ pub trait BlockPlacer {
-     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
-     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
-     fn add_block_entity(&mut self, nbt: NbtCompound);
-+    /// First free Y above the heightmap column, or `None` when the placer keeps no heightmaps.
-+    // shortcut: live-world placers return None, so gravity stays a no-op for /place; add world heightmaps if a mod needs it.
-+    fn height(&self, _heightmap: processor::HeightmapType, _x: i32, _z: i32) -> Option<i32> {
-+        None
-+    }
- }
-
- /// Places a template at a world origin with an un-rotated XZ offset.
-@@ -118,6 +123,7 @@ pub fn place_template_with_options(
+@@ -122,6 +122,7 @@ pub fn place_template_with_options(
 
      let mut context_rng = LegacyRand::from_seed(hash_block_pos(world_x, origin.y, world_z) as u64);
      let mut context = processor::ProcessorContext::new(origin, processors, &mut context_rng);
@@ -50,68 +9,20 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 
      for block in &template.blocks {
          // Rotate block position within template bounds
-@@ -128,12 +134,7 @@ pub fn place_template_with_options(
-         let wz = world_z + local_pos.z;
-
-         if let Some(bbox) = chunk_box
--            && (wx < bbox.min.x
--                || wx > bbox.max.x
--                || wy < bbox.min.y
--                || wy > bbox.max.y
--                || wz < bbox.min.z
--                || wz > bbox.max.z)
-+            && (wx < bbox.min.x || wx > bbox.max.x || wz < bbox.min.z || wz > bbox.max.z)
-         {
-             continue;
-         }
-@@ -174,7 +175,7 @@ pub fn place_template_with_options(
-             continue;
-         };
-
--        let world_pos = Vector3::new(wx, wy, wz);
-+        let mut world_pos = Vector3::new(wx, wy, wz);
-
-         if apply_waterlogging
-             && placer.get_block_state(&world_pos).to_block_id() == pumpkin_data::Block::WATER.id
-@@ -189,6 +190,12 @@ pub fn place_template_with_options(
-         let mut rng =
-             LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
-         for processor in processors {
-+            if let processor::StructureProcessor::Gravity { heightmap, offset } = processor
-+                && let Some(height) = placer.height(*heightmap, world_pos.x, world_pos.z)
-+            {
-+                world_pos.y = height + offset + local_pos.y;
-+                continue;
-+            }
-             let Some(processed_state) = processor.process_with_context(
-                 placer,
-                 world_pos,
-@@ -210,8 +217,22 @@ pub fn place_template_with_options(
+@@ -219,7 +220,11 @@ pub fn place_template_with_options(
          if skip_air && state.id.to_block_id() == pumpkin_data::Block::AIR.id {
              continue;
          }
-+        if let Some(bbox) = chunk_box
-+            && (world_pos.y < bbox.min.y || world_pos.y > bbox.max.y)
-+        {
-+            continue;
-+        }
 +        // Vanilla processes every block before placing any, so gravity reads the untouched heightmap.
 +        processed.push((world_pos, state, block_entity_nbt));
 +    }
 
--        placer.set_block_state(&Vector3::new(wx, wy, wz), state);
 +    for (world_pos, state, block_entity_nbt) in processed {
-+        let Vector3 {
-+            x: wx,
-+            y: wy,
-+            z: wz,
-+        } = world_pos;
-+        placer.set_block_state(&world_pos, state);
+         placer.set_block_state(&world_pos, state);
 
          // Create block entities for interactive blocks (furnaces, chests, etc.)
-         let final_block = pumpkin_data::Block::from_id(state.id.to_block_id());
-@@ -404,6 +425,85 @@ mod tests {
-         fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+@@ -420,6 +425,85 @@ mod tests {
+         }
      }
 
 +    /// Raises the column height on every placement, like a chunk heightmap.
@@ -132,14 +43,14 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 +
 +        fn add_block_entity(&mut self, _nbt: NbtCompound) {}
 +
-+        fn height(&self, _heightmap: processor::HeightmapType, _x: i32, _z: i32) -> Option<i32> {
++        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
 +            Some(self.height.get())
 +        }
 +    }
 +
 +    #[test]
 +    fn gravity_reads_the_heightmap_before_placing_and_height_match_sees_the_moved_block() {
-+        use processor::{HeightmapType, PosRuleTest, ProcessorRule, RuleTest};
++        use processor::{PosRuleTest, ProcessorRule, RuleTest};
 +        let mut template = StructureTemplate::default();
 +        template.size = Vector3::new(1, 2, 1);
 +        template.palette = vec![PaletteEntry::from_string("minecraft:gold_block")];
@@ -152,7 +63,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 +            .collect();
 +        let processors = [
 +            StructureProcessor::Gravity {
-+                heightmap: HeightmapType::OceanFloor,
++                heightmap: HeightMap::OceanFloor,
 +                offset: 2,
 +            },
 +            StructureProcessor::Rule(vec![ProcessorRule {
@@ -199,7 +110,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
 --- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
-@@ -184,6 +184,10 @@ pub enum RuleTest {
+@@ -171,6 +171,10 @@ pub enum RuleTest {
          probability: f32,
      },
      TagMatch(BlockTagFilter),
@@ -210,7 +121,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs
  }
 
  #[derive(Clone, Debug)]
-@@ -218,7 +222,12 @@ impl BlockStateMatch {
+@@ -205,7 +209,12 @@ impl BlockStateMatch {
 
  impl RuleTest {
      #[must_use]
@@ -224,7 +135,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs
          match self {
              Self::AlwaysTrue => true,
              Self::BlockMatch(block_id) => state.id.to_block_id() == *block_id,
-@@ -231,6 +240,10 @@ impl RuleTest {
+@@ -218,6 +227,10 @@ impl RuleTest {
                  probability,
              } => match_state.matches(state) && rng.next_f32() < *probability,
              Self::TagMatch(tag) => tag.matches(state.id.to_block_id()),
@@ -235,7 +146,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs
          }
      }
  }
-@@ -465,8 +478,8 @@ impl StructureProcessor {
+@@ -452,8 +465,8 @@ impl StructureProcessor {
                      if rule
                          .position_predicate
                          .test(world_pos, context.structure_start, rng)

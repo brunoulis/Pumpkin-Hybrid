@@ -20,13 +20,14 @@ use pumpkin_hybrid_compat::{
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
+    HeightMap,
     math::vector3::Vector3,
     random::{RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
 };
 use pumpkin_world::generation::structure::template::{
     BlockPlacer, CustomBlock, CustomProcessing, FinalBlock, Finalize, StructureProcessor,
     install_custom_processing, load_processor_list, process_vanilla,
-    processor::{CustomProcessor, HeightmapType},
+    processor::CustomProcessor,
 };
 
 use super::formations_processors::{block_of, pairs, with, with_properties_of};
@@ -91,7 +92,7 @@ pub(super) enum Processor {
     SpawnerRandomizing(Box<Spawner>),
     StructureVoid,
     SuperGravity {
-        heightmap: HeightmapType,
+        heightmap: HeightMap,
         offset: i32,
         ignore: Blocks,
         require_water_surface: bool,
@@ -201,14 +202,14 @@ fn weighted(list: Vec<pumpkin_hybrid_compat::worldgen::repurposed_processors::We
     list.into_iter().map(|entry| Ok((block(&entry.block)?, entry.weight))).collect()
 }
 
-fn heightmap(name: &str) -> HeightmapType {
+fn heightmap(name: &str) -> HeightMap {
     match name {
-        "WORLD_SURFACE" => HeightmapType::WorldSurface,
-        "OCEAN_FLOOR_WG" => HeightmapType::OceanFloorWg,
-        "OCEAN_FLOOR" => HeightmapType::OceanFloor,
-        "MOTION_BLOCKING" => HeightmapType::MotionBlocking,
-        "MOTION_BLOCKING_NO_LEAVES" => HeightmapType::MotionBlockingNoLeaves,
-        _ => HeightmapType::WorldSurfaceWg,
+        "WORLD_SURFACE" => HeightMap::WorldSurface,
+        "OCEAN_FLOOR_WG" => HeightMap::OceanFloorWg,
+        "OCEAN_FLOOR" => HeightMap::OceanFloor,
+        "MOTION_BLOCKING" => HeightMap::MotionBlocking,
+        "MOTION_BLOCKING_NO_LEAVES" => HeightMap::MotionBlockingNoLeaves,
+        _ => HeightMap::WorldSurfaceWg,
     }
 }
 
@@ -783,7 +784,7 @@ impl Processor {
                     // The chunk's origin column, with an obsidian floor when it has no ground.
                     let origin = block.chunk_box.map_or(Vector3::new(0, 0, 0), |bounds| Vector3::new(bounds.min.x, 0, bounds.min.z));
                     let (min, max) = block.placer.y_range().unwrap_or((0, 256));
-                    let mut terrain = block.placer.height(HeightmapType::MotionBlocking, origin.x, origin.z).unwrap_or(min);
+                    let mut terrain = block.placer.get_height(HeightMap::MotionBlocking, origin.x, origin.z).unwrap_or(min);
                     if terrain <= min || terrain >= max {
                         terrain = min + 1;
                         block.placer.set_block_state(&Vector3::new(origin.x, min, origin.z), Block::OBSIDIAN.default_state);
@@ -850,7 +851,7 @@ impl Processor {
                     let water = fluid(get(block.placer, pos)).is_some_and(|(water, _)| water);
                     return Some((pos, with(state, "waterlogged", if water { "true" } else { "false" })));
                 }
-                let floor = block.placer.height(HeightmapType::OceanFloorWg, pos.x, pos.z).unwrap_or(i32::MIN);
+                let floor = block.placer.get_height(HeightMap::OceanFloorWg, pos.x, pos.z).unwrap_or(i32::MIN);
                 (pos.y < floor).then_some((pos, state))
             }
             Self::NoiseReplace { input, output, threshold, xz_scale, y_scale, noise } => {

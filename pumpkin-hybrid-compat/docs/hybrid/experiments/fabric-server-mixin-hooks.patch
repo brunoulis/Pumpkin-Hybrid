@@ -89,7 +89,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs b/cr
 diff --git a/crates/pumpkin-core/src/block/entities/jigsaw_block.rs b/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
 --- a/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
 +++ b/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
-@@ -101,6 +101,7 @@ impl JigsawBlockEntity {
+@@ -104,6 +104,7 @@ impl JigsawBlockEntity {
                  sea_level: 63,
                  min_y: world.dimension.min_y,
                  height: world.dimension.height as u16,
@@ -153,7 +153,7 @@ diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/en
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
 --- a/crates/pumpkin-core/src/server/mod.rs
 +++ b/crates/pumpkin-core/src/server/mod.rs
-@@ -191,6 +191,15 @@ pub struct ServerContent {
+@@ -206,6 +206,15 @@ pub struct ServerContent {
      pub datapacks: crate::data::datapack::DatapackManager,
  }
 
@@ -169,7 +169,7 @@ diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/ser
  impl Server {
      pub async fn new(
          basic_config: BasicConfiguration,
-@@ -764,6 +773,10 @@ impl Server {
+@@ -803,6 +812,10 @@ impl Server {
 
      pub async fn save_all(&self) -> Result<(), String> {
          self.management_hub.broadcast_server_saving();
@@ -180,7 +180,7 @@ diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/ser
 
          if let Err(err) = self.save_world_info() {
              error!("Failed to save world info: {err}");
-@@ -1066,6 +1079,10 @@ impl Server {
+@@ -1244,6 +1257,10 @@ impl Server {
          self.tasks.wait().await;
          debug!("Done awaiting tasks for server");
 
@@ -194,7 +194,7 @@ diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/ser
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -16,7 +16,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
+@@ -17,7 +17,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
  use pumpkin_world::poi::{PoiStorage, SectionPos};
  use rayon::prelude::*;
  use std::sync::atomic::Ordering::Relaxed;
@@ -203,8 +203,8 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
  use std::{
      collections::{BTreeMap, HashMap, btree_map::Entry},
      sync::atomic::Ordering,
-@@ -243,6 +243,11 @@ struct ForcedEntityLoads {
-     retry_after_tick: i64,
+@@ -285,6 +285,11 @@ impl PumpkinError for GetBlockError {
+     }
  }
 
 +/// What a host runs once a joining player is in its level, after the join message, where
@@ -215,17 +215,7 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
  /// Represents a Minecraft world, containing entities, players, and the underlying level data.
  ///
  /// Each dimension (Overworld, Nether, End) typically has its own `World`.
-@@ -4004,6 +4009,9 @@ impl World {
-             info!("{}", event.join_message.to_pretty_console());
-         }
-         server.notify_update_if_op(&player);
-+        if let Some(hook) = PLAYER_LOADED_HOOK.get() {
-+            hook(&player);
-+        }
-     }
-
-     #[expect(clippy::too_many_lines)]
-@@ -4548,6 +4556,9 @@ impl World {
+@@ -4342,6 +4347,9 @@ impl World {
              info!("{}", event.join_message.to_pretty_console());
          }
          server.notify_update_if_op(player);
@@ -234,8 +224,8 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
 +        }
      }
 
-     fn send_player_equipment(&self, from: &Player) {
-@@ -6252,6 +6263,49 @@ impl World {
+     #[expect(clippy::too_many_lines)]
+@@ -6463,6 +6471,49 @@ impl World {
          self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
      }
 
@@ -480,7 +470,7 @@ diff --git a/crates/pumpkin-data/src/generated/data_component.rs b/crates/pumpki
 diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
 --- a/crates/pumpkin-data/src/item_stack/mod.rs
 +++ b/crates/pumpkin-data/src/item_stack/mod.rs
-@@ -1011,6 +1011,39 @@ impl ItemStack {
+@@ -1002,6 +1002,39 @@ impl ItemStack {
          Some(item_stack)
      }
 
@@ -532,7 +522,7 @@ diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
  #[cfg(feature = "attributes")]
  #[rustfmt::skip]
  #[path = "generated/attributes.rs"]
-diff --git a/after/crates/pumpkin-data/src/mod_component.rs b/crates/pumpkin-data/src/mod_component.rs
+diff --git a/crates/pumpkin-data/src/mod_component.rs b/crates/pumpkin-data/src/mod_component.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/pumpkin-data/src/mod_component.rs
@@ -882,7 +872,7 @@ diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpki
  }
 
  pub(crate) fn encode_component_id(component: DataComponent) -> Result<VarInt, WritingError> {
-@@ -1043,6 +1045,36 @@ pub fn deserialize(
+@@ -1038,6 +1040,36 @@ pub fn deserialize(
      seq: &mut impl NetworkReadExt,
  ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
      match id {
@@ -919,7 +909,7 @@ diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpki
          DataComponent::CookingPotMeal => Ok(read_cooking_pot_stack::<true>(seq)?.to_dyn()),
          DataComponent::CookingPotContainer => Ok(read_cooking_pot_stack::<false>(seq)?.to_dyn()),
          DataComponent::TeamRebornEnergy => TeamRebornEnergyImpl::new(seq.get_var_long()?.0)
-@@ -1212,6 +1244,33 @@ pub fn serialize(
+@@ -1207,6 +1239,33 @@ pub fn serialize(
      seq: &mut impl NetworkWriteExt,
  ) -> Result<(), WritingError> {
      match id {
@@ -953,7 +943,7 @@ diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpki
          DataComponent::CookingPotMeal => {
              crate::codec::item_stack_seralizer::ItemStackSerializer::from(
                  get::<CookingPotMealImpl>(value).stack().clone(),
-@@ -3863,6 +3922,29 @@ mod tests {
+@@ -3858,6 +3917,29 @@ mod tests {
          assert_eq!(decoded, decorations);
      }
 
@@ -997,14 +987,14 @@ diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pump
 diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
 --- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
 +++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
-@@ -363,6 +363,7 @@ fn locate_in_chunk(
-                     sea_level: settings.sea_level,
-                     min_y: (settings.shape.min_y as i32).max(generator.dimension.min_y),
-                     height: settings.shape.height.min(generator.dimension.height as u16),
-+                    level_max_y: generator.dimension.min_y + generator.dimension.height - 1,
-                     height_sampler: Some(&mut height_sampler),
-                     structure_key: Some(key),
-                 };
+@@ -357,6 +357,7 @@ fn locate_in_chunk(
+                 sea_level: settings.sea_level,
+                 min_y: (settings.shape.min_y as i32).max(generator.dimension.min_y),
+                 height: settings.shape.height.min(generator.dimension.height as u16),
++                level_max_y: generator.dimension.min_y + generator.dimension.height - 1,
+                 height_sampler: Some(&mut height_sampler),
+                 structure_key: Some(key),
+             };
 diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
 --- a/crates/pumpkin-world/src/generation/proto_chunk.rs
 +++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
@@ -1177,7 +1167,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/m
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
-@@ -1245,6 +1245,7 @@ mod tests {
+@@ -1326,6 +1326,7 @@ mod tests {
              sea_level: 63,
              min_y: -64,
              height: 384,
@@ -1185,7 +1175,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
              height_sampler: None,
              structure_key: Some(pumpkin_data::structures::StructureKeys::AncientCity),
          };
-@@ -1357,6 +1358,7 @@ mod tests {
+@@ -1438,6 +1439,7 @@ mod tests {
              sea_level: 63,
              min_y: -64,
              height: 384,
@@ -1330,7 +1320,7 @@ diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen
                  match self {
                      #enum_to_persistent
                  }
-@@ -183,6 +222,6 @@ pub fn build() -> TokenStream {
+@@ -183,7 +222,7 @@ pub fn build() -> TokenStream {
 
              #[must_use]
              #[inline]
@@ -1338,3 +1328,4 @@ diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen
 +            pub fn is_transient(self) -> bool {
                  !self.is_persistent()
              }
+

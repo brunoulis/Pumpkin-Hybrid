@@ -1,208 +1,3 @@
-diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
---- a/crates/pumpkin-core/src/world/natural_spawner.rs
-+++ b/crates/pumpkin-core/src/world/natural_spawner.rs
-@@ -945,10 +945,15 @@ pub fn can_spawn_mob_at(
-     spawner_type: &'static str,
-     pos: &BlockPos,
- ) -> bool {
--    let biome = world.level.get_rough_biome(pos);
-     let target = spawner_type
-         .strip_prefix("minecraft:")
-         .unwrap_or(spawner_type);
-+    if let Some(spawns) = structure_spawns(world, category, pos) {
-+        return spawns
-+            .iter()
-+            .any(|(spawner, _)| spawner.r#type.trim_start_matches("minecraft:") == target);
-+    }
-+    let biome = world.level.get_rough_biome(pos);
-     if let Some(roster) = spawn_roster(biome.id, category.id) {
-         return roster.contains(target);
-     }
-@@ -981,11 +986,137 @@ pub fn get_random_spawn_mob_at(
-         && rng().random::<f32>() < 0.98f32
-     {
-         None
-+    } else if let Some(spawns) = structure_spawns(world, category, block_pos) {
-+        let total: u32 = spawns.iter().map(|(_, weight)| weight).sum();
-+        if total == 0 {
-+            return None;
-+        }
-+        let mut roll = rng().random_range(0..total);
-+        spawns.iter().find_map(|(spawner, weight)| {
-+            if roll < *weight {
-+                Some(spawner)
-+            } else {
-+                roll -= weight;
-+                None
-+            }
-+        })
-     } else {
-         choose_biome_spawner(biome, category)
-     }
- }
-
-+/// `MobCategory` names in id order, as structure `spawn_overrides` name them.
-+const CATEGORY_NAMES: [&str; 8] = [
-+    "monster",
-+    "creature",
-+    "ambient",
-+    "axolotls",
-+    "underground_water_creature",
-+    "water_creature",
-+    "water_ambient",
-+    "misc",
-+];
-+
-+type WeightedSpawns = &'static [(Spawner, u32)];
-+
-+/// `NaturalSpawner.mobsAt` before the biome: the nether fortress bricks rule, then the first
-+/// structure in this chunk whose `spawn_overrides` for `category` covers `pos`.
-+fn structure_spawns(
-+    world: &World,
-+    category: &MobCategory,
-+    pos: &BlockPos,
-+) -> Option<WeightedSpawns> {
-+    use pumpkin_world::chunk_system::chunk_state::STRUCTURE_SPAWN_BOXES;
-+
-+    let chunk = world
-+        .level
-+        .loaded_chunks
-+        .get(&Vector2::new(pos.0.x >> 4, pos.0.z >> 4))?
-+        .clone();
-+    let custom = chunk
-+        .custom_data
-+        .lock()
-+        .unwrap_or_else(std::sync::PoisonError::into_inner);
-+    let entries = custom.get_list(STRUCTURE_SPAWN_BOXES)?;
-+    let on_bricks =
-+        category == &MobCategory::MONSTER && world.get_block(&pos.down()) == &Block::NETHER_BRICKS;
-+    spawn_override_at(entries, category, pos, on_bricks).map(override_spawners)
-+}
-+
-+/// The override `ChunkGenerator.getMobsAt` picks from a chunk's structure boxes.
-+fn spawn_override_at(
-+    entries: &[pumpkin_nbt::tag::NbtTag],
-+    category: &MobCategory,
-+    pos: &BlockPos,
-+    on_nether_bricks: bool,
-+) -> Option<&'static pumpkin_data::structures::SpawnOverride> {
-+    use pumpkin_data::structures::{BoundingBoxType, Structure, StructureKeys};
-+    use pumpkin_nbt::tag::NbtTag;
-+
-+    let name = CATEGORY_NAMES.get(category.id)?;
-+    let inside = |bounds: &[i32]| {
-+        matches!(bounds, [x0, y0, z0, x1, y1, z1]
-+            if (*x0..=*x1).contains(&pos.0.x) && (*y0..=*y1).contains(&pos.0.y) && (*z0..=*z1).contains(&pos.0.z))
-+    };
-+    let structures = entries.iter().filter_map(|entry| {
-+        let NbtTag::Compound(entry) = entry else {
-+            return None;
-+        };
-+        let structure = Structure::get(&StructureKeys::from_name(entry.get_string("id")?)?);
-+        let over = structure
-+            .spawn_overrides
-+            .iter()
-+            .find(|o| o.category == *name)?;
-+        Some((structure, over, entry))
-+    });
-+    // `NaturalSpawner.isInNetherFortressBounds`: anywhere in the fortress, on its bricks.
-+    if on_nether_bricks
-+        && let Some((_, over, _)) = structures.clone().find(|(structure, _, entry)| {
-+            std::ptr::eq(*structure, Structure::get(&StructureKeys::Fortress))
-+                && entry.get_int_array("bb").is_some_and(inside)
-+        })
-+    {
-+        return Some(over);
-+    }
-+    structures
-+        .filter(|(_, over, entry)| match over.bounding_box {
-+            BoundingBoxType::Full => entry.get_int_array("bb").is_some_and(inside),
-+            BoundingBoxType::Piece => entry.get_list("pieces").is_some_and(|pieces| {
-+                pieces
-+                    .iter()
-+                    .any(|piece| matches!(piece, NbtTag::IntArray(bounds) if inside(bounds)))
-+            }),
-+        })
-+        .map(|(_, over, _)| over)
-+        .next()
-+}
-+
-+/// An override's spawns as weighted biome spawners, converted once per override.
-+fn override_spawners(over: &'static pumpkin_data::structures::SpawnOverride) -> WeightedSpawns {
-+    static CACHE: std::sync::LazyLock<
-+        std::sync::Mutex<rustc_hash::FxHashMap<usize, WeightedSpawns>>,
-+    > = std::sync::LazyLock::new(Default::default);
-+    let mut cache = CACHE
-+        .lock()
-+        .unwrap_or_else(std::sync::PoisonError::into_inner);
-+    cache
-+        .entry(std::ptr::from_ref(over) as usize)
-+        .or_insert_with(|| {
-+            over.spawns
-+                .iter()
-+                .map(|entry| {
-+                    let spawner = Spawner {
-+                        r#type: entry.entity_type,
-+                        min_count: entry.min_count as i32,
-+                        max_count: entry.max_count as i32,
-+                    };
-+                    (spawner, entry.weight)
-+                })
-+                .collect::<Vec<_>>()
-+                .leak()
-+        })
-+}
-+
- #[must_use]
- pub fn is_valid_spawn_position_for_type(
-     world: &Arc<World>,
-@@ -1176,6 +1307,46 @@ fn is_burning_block(block: &Block) -> bool {
-
- #[cfg(test)]
- mod tests {
-+    #[test]
-+    fn structure_boxes_pick_vanilla_spawn_overrides() {
-+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-+        let entry = |id: &str, bb: [i32; 6], pieces: &[[i32; 6]]| {
-+            let mut entry = NbtCompound::new();
-+            entry.put_string("id", id.to_string());
-+            entry.put("bb", NbtTag::IntArray(bb.to_vec()));
-+            entry.put_list(
-+                "pieces",
-+                pieces
-+                    .iter()
-+                    .map(|p| NbtTag::IntArray(p.to_vec()))
-+                    .collect(),
-+            );
-+            NbtTag::Compound(entry)
-+        };
-+        let hut = [entry(
-+            "swamp_hut",
-+            [0, 60, 0, 6, 68, 8],
-+            &[[0, 60, 0, 6, 68, 8]],
-+        )];
-+        let inside = BlockPos::new(3, 64, 4);
-+        let witch = super::spawn_override_at(&hut, &MobCategory::MONSTER, &inside, false).unwrap();
-+        assert_eq!(witch.spawns[0].entity_type, "minecraft:witch");
-+        assert!(
-+            super::spawn_override_at(&hut, &MobCategory::MONSTER, &BlockPos::new(9, 64, 4), false)
-+                .is_none()
-+        );
-+        assert!(super::spawn_override_at(&hut, &MobCategory::AMBIENT, &inside, false).is_none());
-+        // Outside every fortress piece, only the bricks rule applies.
-+        let fortress = [entry(
-+            "fortress",
-+            [0, 40, 0, 40, 80, 40],
-+            &[[0, 40, 0, 4, 50, 4]],
-+        )];
-+        let hall = BlockPos::new(20, 60, 20);
-+        assert!(super::spawn_override_at(&fortress, &MobCategory::MONSTER, &hall, false).is_none());
-+        assert!(super::spawn_override_at(&fortress, &MobCategory::MONSTER, &hall, true).is_some());
-+    }
-+
-     use super::*;
-
-     #[tokio::test]
 diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
 --- a/crates/pumpkin-data/src/generated/structures.rs
 +++ b/crates/pumpkin-data/src/generated/structures.rs
@@ -214,7 +9,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
      pub placement_type: StructurePlacementType,
  }
  #[derive(Clone, Copy)]
-@@ -2077,6 +2078,7 @@ impl StructureSet {
+@@ -2045,6 +2046,7 @@ impl StructureSet {
              frequency: None,
              salt: 91231127u32,
              exclusion_zone: None,
@@ -222,7 +17,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 37i32,
                  separation: 8i32,
-@@ -2164,6 +2166,7 @@ impl StructureSet {
+@@ -2132,6 +2134,7 @@ impl StructureSet {
              frequency: None,
              salt: 20083232u32,
              exclusion_zone: None,
@@ -230,7 +25,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 24i32,
                  separation: 8i32,
-@@ -2181,6 +2184,7 @@ impl StructureSet {
+@@ -2149,6 +2152,7 @@ impl StructureSet {
              frequency: Some(0.01f32),
              salt: 0u32,
              exclusion_zone: None,
@@ -238,7 +33,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 1i32,
                  separation: 0i32,
-@@ -2198,6 +2202,7 @@ impl StructureSet {
+@@ -2166,6 +2170,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357617u32,
              exclusion_zone: None,
@@ -246,7 +41,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 8i32,
-@@ -2215,6 +2220,7 @@ impl StructureSet {
+@@ -2183,6 +2188,7 @@ impl StructureSet {
              frequency: None,
              salt: 10387313u32,
              exclusion_zone: None,
@@ -254,7 +49,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 20i32,
                  separation: 11i32,
-@@ -2232,6 +2238,7 @@ impl StructureSet {
+@@ -2200,6 +2206,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357618u32,
              exclusion_zone: None,
@@ -262,7 +57,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 8i32,
-@@ -2249,6 +2256,7 @@ impl StructureSet {
+@@ -2217,6 +2224,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357619u32,
              exclusion_zone: None,
@@ -270,7 +65,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 8i32,
-@@ -2266,6 +2274,7 @@ impl StructureSet {
+@@ -2234,6 +2242,7 @@ impl StructureSet {
              frequency: Some(0.004f32),
              salt: 0u32,
              exclusion_zone: None,
@@ -278,7 +73,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 1i32,
                  separation: 0i32,
-@@ -2289,6 +2298,7 @@ impl StructureSet {
+@@ -2257,6 +2266,7 @@ impl StructureSet {
              frequency: None,
              salt: 30084232u32,
              exclusion_zone: None,
@@ -286,7 +81,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 27i32,
                  separation: 4i32,
-@@ -2312,6 +2322,7 @@ impl StructureSet {
+@@ -2280,6 +2290,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357921u32,
              exclusion_zone: None,
@@ -294,7 +89,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 2i32,
                  separation: 1i32,
-@@ -2329,6 +2340,7 @@ impl StructureSet {
+@@ -2297,6 +2308,7 @@ impl StructureSet {
              frequency: None,
              salt: 10387313u32,
              exclusion_zone: None,
@@ -302,7 +97,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 5i32,
-@@ -2346,6 +2358,7 @@ impl StructureSet {
+@@ -2314,6 +2326,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357621u32,
              exclusion_zone: None,
@@ -310,7 +105,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 20i32,
                  separation: 8i32,
-@@ -2372,6 +2385,7 @@ impl StructureSet {
+@@ -2340,6 +2353,7 @@ impl StructureSet {
                  other_set: "minecraft:villages",
                  chunk_count: 10i32,
              }),
@@ -318,7 +113,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 8i32,
-@@ -2389,6 +2403,7 @@ impl StructureSet {
+@@ -2357,6 +2371,7 @@ impl StructureSet {
              frequency: None,
              salt: 34222645u32,
              exclusion_zone: None,
@@ -326,7 +121,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 40i32,
                  separation: 15i32,
-@@ -2432,6 +2447,7 @@ impl StructureSet {
+@@ -2400,6 +2415,7 @@ impl StructureSet {
              frequency: None,
              salt: 165745295u32,
              exclusion_zone: None,
@@ -334,7 +129,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 24i32,
                  separation: 4i32,
-@@ -2455,6 +2471,7 @@ impl StructureSet {
+@@ -2423,6 +2439,7 @@ impl StructureSet {
              frequency: None,
              salt: 0u32,
              exclusion_zone: None,
@@ -342,7 +137,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::ConcentricRings(
                  ConcentricRingsStructurePlacement {
                      spread: 3i32,
-@@ -2475,6 +2492,7 @@ impl StructureSet {
+@@ -2443,6 +2460,7 @@ impl StructureSet {
              frequency: None,
              salt: 14357620u32,
              exclusion_zone: None,
@@ -350,7 +145,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 32i32,
                  separation: 8i32,
-@@ -2492,6 +2510,7 @@ impl StructureSet {
+@@ -2460,6 +2478,7 @@ impl StructureSet {
              frequency: None,
              salt: 83469867u32,
              exclusion_zone: None,
@@ -358,7 +153,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 34i32,
                  separation: 8i32,
-@@ -2509,6 +2528,7 @@ impl StructureSet {
+@@ -2477,6 +2496,7 @@ impl StructureSet {
              frequency: None,
              salt: 94251327u32,
              exclusion_zone: None,
@@ -366,7 +161,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 34i32,
                  separation: 12i32,
-@@ -2526,6 +2546,7 @@ impl StructureSet {
+@@ -2494,6 +2514,7 @@ impl StructureSet {
              frequency: None,
              salt: 10387312u32,
              exclusion_zone: None,
@@ -374,7 +169,7 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 34i32,
                  separation: 8i32,
-@@ -2561,6 +2582,7 @@ impl StructureSet {
+@@ -2529,6 +2550,7 @@ impl StructureSet {
              frequency: None,
              salt: 10387319u32,
              exclusion_zone: None,
@@ -382,94 +177,14 @@ diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-da
              placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                  spacing: 80i32,
                  separation: 20i32,
-diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
---- a/crates/pumpkin-world/src/chunk_system/chunk_state.rs
-+++ b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
-@@ -301,6 +301,10 @@ impl Chunk {
-         };
-
-         let proto_chunk = *proto_chunk_box;
-+        let mut custom_data = NbtCompound::new();
-+        if let Some(boxes) = structure_spawn_boxes(&proto_chunk) {
-+            custom_data.put(STRUCTURE_SPAWN_BOXES, boxes);
-+        }
-
-         let sections = Self::build_level_sections(&proto_chunk, dimension);
-         let heightmaps =
-@@ -342,7 +346,7 @@ impl Chunk {
-             status: proto_chunk.stage.into(),
-             blending_data: proto_chunk.blending_data,
-             inhabited_time: AtomicU64::new(0),
--            custom_data: Mutex::new(NbtCompound::new()),
-+            custom_data: Mutex::new(custom_data),
-         };
-
-         *self = Self::Level(Arc::new(chunk));
-@@ -364,3 +368,57 @@ mod tests {
-         );
-     }
- }
-+
-+/// `PumpkinCustomData` key of the structures `ChunkGenerator.getMobsAt` checks in this chunk.
-+pub const STRUCTURE_SPAWN_BOXES: &str = "structure_spawn_boxes";
-+
-+/// The full and piece boxes of every structure started or referenced in this chunk that has
-+/// spawn overrides, like the chunk's structure references in vanilla.
-+fn structure_spawn_boxes(proto: &ProtoChunk) -> Option<pumpkin_nbt::tag::NbtTag> {
-+    use crate::generation::structure::structures::StructureInstance;
-+    use pumpkin_nbt::tag::NbtTag;
-+    use pumpkin_util::math::block_box::BlockBox;
-+
-+    let box_tag =
-+        |b: BlockBox| NbtTag::IntArray(vec![b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]);
-+    let starts = proto
-+        .structure_starts
-+        .iter()
-+        .map(|(key, instance)| match instance {
-+            StructureInstance::Start(position) => (key, &position.collector),
-+            StructureInstance::Reference(collector) => (key, collector),
-+        });
-+    let references = proto
-+        .structure_references
-+        .iter()
-+        .map(|(key, collector)| (key, collector));
-+    let mut seen = Vec::new();
-+    let mut entries = Vec::new();
-+    for (key, collector) in starts.chain(references) {
-+        if pumpkin_data::structures::Structure::get(key)
-+            .spawn_overrides
-+            .is_empty()
-+            || seen.contains(&Arc::as_ptr(collector))
-+        {
-+            continue;
-+        }
-+        seen.push(Arc::as_ptr(collector));
-+        let mut collector = collector
-+            .lock()
-+            .unwrap_or_else(std::sync::PoisonError::into_inner);
-+        if collector.pieces.is_empty() {
-+            continue;
-+        }
-+        let pieces = collector
-+            .pieces
-+            .iter()
-+            .map(|piece| box_tag(piece.bounding_box()))
-+            .collect();
-+        let mut entry = NbtCompound::new();
-+        entry.put_string("id", key.to_name().to_string());
-+        entry.put("bb", box_tag(collector.get_bounding_box()));
-+        entry.put_list("pieces", pieces);
-+        entries.push(NbtTag::Compound(entry));
-+    }
-+    (!entries.is_empty()).then_some(NbtTag::List(entries))
-+}
 diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
 --- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
 +++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
-@@ -335,7 +335,13 @@ fn locate_in_chunk(
-     if !targets.contains(&key) {
-         return None;
-     }
+@@ -343,8 +343,13 @@ fn locate_in_chunk(
+     .map(|entry| entry.structure)
+     .find(|&key| start_at(key).is_some())
+     .filter(|key| targets.contains(key))?;
+-    // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
 -    let pos = BlockPos::new(chunk_x << 4, 0, chunk_z << 4);
 +    // `StructurePlacement.getLocatePos`: the chunk corner plus the placement's `locate_offset`.
 +    let [offset_x, offset_y, offset_z] = set.placement.locate_offset;
@@ -494,7 +209,7 @@ diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src
      /// The specific placement algorithm and its parameters.
      #[serde(flatten)]
      pub r#type: StructurePlacementTypeStruct,
-@@ -228,6 +231,7 @@ impl ToTokens for StructurePlacementStruct {
+@@ -265,6 +268,7 @@ impl ToTokens for StructurePlacementStruct {
          };
 
          let salt = self.salt;
@@ -502,7 +217,7 @@ diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src
          let placement_type = &self.r#type;
 
          tokens.extend(quote!(
-@@ -236,6 +240,7 @@ impl ToTokens for StructurePlacementStruct {
+@@ -273,6 +277,7 @@ impl ToTokens for StructurePlacementStruct {
                  frequency: #frequency,
                  salt: #salt,
                  exclusion_zone: #exclusion_zone,
@@ -510,7 +225,7 @@ diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src
                  placement_type: #placement_type,
              }
          ));
-@@ -916,6 +921,7 @@ pub fn build() -> TokenStream {
+@@ -954,6 +959,7 @@ pub fn build() -> TokenStream {
              pub frequency: Option<f32>,
              pub salt: u32,
              pub exclusion_zone: Option<ExclusionZone>,

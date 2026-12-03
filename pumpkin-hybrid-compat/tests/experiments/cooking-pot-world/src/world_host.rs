@@ -178,7 +178,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
             // Vanilla `Entity.causeFallDamage(fallDistance, multiplier, source)`; the source is
             // the fall's, which is all a block's `fallOn` passes.
             (_, "causeFallDamage") => {
-                let distance = double(arguments[0]) as f32;
+                let distance = double(arguments[0]);
                 let multiplier = f32::from_bits(arguments[1] as u32);
                 this.as_ref()
                     .and_then(entity)
@@ -192,7 +192,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
             }
             // Vanilla `Block.fallOn`: the fall damage with multiplier 1.
             ("Block", "super.fallOn") => {
-                let distance = double(arguments[4]) as f32;
+                let distance = double(arguments[4]);
                 if let Some(entity) = argument(arguments[3]).as_ref().and_then(entity)
                     && let Some(living) = entity.get_living_entity()
                 {
@@ -481,7 +481,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
                     .and_then(entity)
                     .and_then(EntityBase::get_living_entity)
                 {
-                    living.fall_distance.store(double(arguments[0]) as f32);
+                    living.entity.fall_distance.store(double(arguments[0]));
                 }
                 0
             }

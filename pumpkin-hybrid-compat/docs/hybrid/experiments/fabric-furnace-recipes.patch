@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pumpkin-core/src/block/blocks/blast_furnace.rs
 --- a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs
 +++ b/crates/pumpkin-core/src/block/blocks/blast_furnace.rs
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ use pumpkin_data::{
  };
  use pumpkin_inventory::Inventory;
  use pumpkin_inventory::{
@@ -9,7 +9,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
      furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
      player::player_inventory::PlayerInventory,
      screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
-@@ -28,6 +29,7 @@
+@@ -28,6 +29,7 @@ struct BlastingFurnaceScreenFactory {
      inventory: Arc<dyn Inventory>,
      property_delegate: Arc<dyn PropertyDelegate>,
      experience_container: Arc<dyn ExperienceContainer>,
@@ -17,7 +17,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
  }
 
  impl BlastingFurnaceScreenFactory {
-@@ -35,11 +37,13 @@
+@@ -35,11 +37,13 @@ impl BlastingFurnaceScreenFactory {
          inventory: Arc<dyn Inventory>,
          property_delegate: Arc<dyn PropertyDelegate>,
          experience_container: Arc<dyn ExperienceContainer>,
@@ -31,7 +31,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
          }
      }
  }
-@@ -58,6 +62,7 @@
+@@ -58,6 +62,7 @@ impl ScreenHandlerFactory for BlastingFurnaceScreenFactory {
              &self.property_delegate,
              self.experience_container.clone(),
              WindowType::BlastFurnace,
@@ -39,7 +39,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
          );
 
          let concrete_arc = Arc::new(Mutex::new(concrete_handler));
-@@ -108,6 +113,7 @@
+@@ -108,6 +113,7 @@ impl BlockBehaviour for BlastFurnaceBlock {
              inventory,
              property_delegate,
              experience_container,
@@ -47,7 +47,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
          )))
      }
 
-@@ -134,7 +140,8 @@
+@@ -134,7 +140,8 @@ impl BlockBehaviour for BlastFurnaceBlock {
          if let Some(block_entity) = args.world.get_block_entity(args.position)
              && let Some(experience_container) = block_entity.to_experience_container()
          {
@@ -60,7 +60,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/blast_furnace.rs b/crates/pump
 diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-core/src/block/blocks/furnace.rs
 --- a/crates/pumpkin-core/src/block/blocks/furnace.rs
 +++ b/crates/pumpkin-core/src/block/blocks/furnace.rs
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ use pumpkin_data::{
  };
  use pumpkin_inventory::Inventory;
  use pumpkin_inventory::{
@@ -68,7 +68,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
      furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
      player::player_inventory::PlayerInventory,
      screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
-@@ -27,6 +28,7 @@
+@@ -27,6 +28,7 @@ struct FurnaceScreenFactory {
      inventory: Arc<dyn Inventory>,
      property_delegate: Arc<dyn PropertyDelegate>,
      experience_container: Arc<dyn ExperienceContainer>,
@@ -76,7 +76,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
  }
 
  impl FurnaceScreenFactory {
-@@ -34,11 +36,13 @@
+@@ -34,11 +36,13 @@ impl FurnaceScreenFactory {
          inventory: Arc<dyn Inventory>,
          property_delegate: Arc<dyn PropertyDelegate>,
          experience_container: Arc<dyn ExperienceContainer>,
@@ -90,7 +90,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
          }
      }
  }
-@@ -57,6 +61,7 @@
+@@ -57,6 +61,7 @@ impl ScreenHandlerFactory for FurnaceScreenFactory {
              &self.property_delegate,
              self.experience_container.clone(),
              WindowType::Furnace,
@@ -98,7 +98,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
          );
 
          let concrete_arc = Arc::new(Mutex::new(concrete_handler));
-@@ -107,6 +112,7 @@
+@@ -107,6 +112,7 @@ impl BlockBehaviour for FurnaceBlock {
              inventory,
              property_delegate,
              experience_container,
@@ -106,7 +106,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
          )))
      }
 
-@@ -132,7 +138,8 @@
+@@ -132,7 +138,8 @@ impl BlockBehaviour for FurnaceBlock {
          if let Some(block_entity) = args.world.get_block_entity(args.position)
              && let Some(experience_container) = block_entity.to_experience_container()
          {
@@ -119,7 +119,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/furnace.rs b/crates/pumpkin-co
 diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-core/src/block/blocks/smoker.rs
 --- a/crates/pumpkin-core/src/block/blocks/smoker.rs
 +++ b/crates/pumpkin-core/src/block/blocks/smoker.rs
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ use pumpkin_data::{
  };
  use pumpkin_inventory::Inventory;
  use pumpkin_inventory::{
@@ -127,7 +127,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
      furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
      player::player_inventory::PlayerInventory,
      screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
-@@ -27,6 +28,7 @@
+@@ -27,6 +28,7 @@ struct SmokerScreenFactory {
      inventory: Arc<dyn Inventory>,
      property_delegate: Arc<dyn PropertyDelegate>,
      experience_container: Arc<dyn ExperienceContainer>,
@@ -135,7 +135,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
  }
 
  impl SmokerScreenFactory {
-@@ -34,11 +36,13 @@
+@@ -34,11 +36,13 @@ impl SmokerScreenFactory {
          inventory: Arc<dyn Inventory>,
          property_delegate: Arc<dyn PropertyDelegate>,
          experience_container: Arc<dyn ExperienceContainer>,
@@ -149,7 +149,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
          }
      }
  }
-@@ -57,6 +61,7 @@
+@@ -57,6 +61,7 @@ impl ScreenHandlerFactory for SmokerScreenFactory {
              &self.property_delegate,
              self.experience_container.clone(),
              WindowType::Smoker,
@@ -157,7 +157,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
          );
 
          let concrete_arc = Arc::new(Mutex::new(concrete_handler));
-@@ -106,6 +111,7 @@
+@@ -106,6 +111,7 @@ impl BlockBehaviour for SmokerBlock {
              inventory,
              property_delegate,
              experience_container,
@@ -165,7 +165,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
          )))
      }
 
-@@ -131,7 +137,8 @@
+@@ -131,7 +137,8 @@ impl BlockBehaviour for SmokerBlock {
          if let Some(block_entity) = args.world.get_block_entity(args.position)
              && let Some(experience_container) = block_entity.to_experience_container()
          {
@@ -178,7 +178,7 @@ diff --git a/crates/pumpkin-core/src/block/blocks/smoker.rs b/crates/pumpkin-cor
 diff --git a/crates/pumpkin-core/src/block/entities/blasting_furnace.rs b/crates/pumpkin-core/src/block/entities/blasting_furnace.rs
 --- a/crates/pumpkin-core/src/block/entities/blasting_furnace.rs
 +++ b/crates/pumpkin-core/src/block/entities/blasting_furnace.rs
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,7 @@ use std::{
      collections::HashMap,
      sync::{
          Arc, Mutex as StdMutex, RwLock,
@@ -187,7 +187,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/blasting_furnace.rs b/crates
      },
  };
 
-@@ -29,11 +29,12 @@
+@@ -29,11 +29,12 @@ pub struct BlastingFurnaceBlockEntity {
      pub cooking_total_time: AtomicU16,
      pub lit_time_remaining: AtomicU16,
      pub lit_total_time: AtomicU16,
@@ -201,7 +201,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/blasting_furnace.rs b/crates
      pub recipes_used: StdMutex<HashMap<String, u32>>,
      pub metadata: super::ContainerMetadata,
  }
-@@ -52,6 +53,7 @@
+@@ -52,6 +53,7 @@ impl BlastingFurnaceBlockEntity {
              cooking_total_time: AtomicU16::new(0),
              cooking_time_spent: AtomicU16::new(0),
              lit_total_time: AtomicU16::new(0),
@@ -212,7 +212,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/blasting_furnace.rs b/crates
 diff --git a/crates/pumpkin-core/src/block/entities/furnace.rs b/crates/pumpkin-core/src/block/entities/furnace.rs
 --- a/crates/pumpkin-core/src/block/entities/furnace.rs
 +++ b/crates/pumpkin-core/src/block/entities/furnace.rs
-@@ -5,7 +5,7 @@
+@@ -5,7 +5,7 @@ use std::{
      collections::HashMap,
      sync::{
          Arc, Mutex as StdMutex, RwLock,
@@ -221,7 +221,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace.rs b/crates/pumpkin-
      },
  };
 
-@@ -28,11 +28,12 @@
+@@ -28,11 +28,12 @@ pub struct FurnaceBlockEntity {
      pub cooking_total_time: AtomicU16,
      pub lit_time_remaining: AtomicU16,
      pub lit_total_time: AtomicU16,
@@ -235,7 +235,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace.rs b/crates/pumpkin-
      pub recipes_used: StdMutex<HashMap<String, u32>>,
      pub metadata: super::ContainerMetadata,
  }
-@@ -51,6 +52,7 @@
+@@ -51,6 +52,7 @@ impl FurnaceBlockEntity {
              cooking_total_time: AtomicU16::new(0),
              cooking_time_spent: AtomicU16::new(0),
              lit_total_time: AtomicU16::new(0),
@@ -247,13 +247,13 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 --- a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 +++ b/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 @@ -1,4 +1,5 @@
--use pumpkin_data::{item_stack::ItemStack, recipes::CookingRecipe};
-+use pumpkin_data::item_stack::ItemStack;
+-use pumpkin_data::{BlockId, item_stack::ItemStack, recipes::CookingRecipe};
++use pumpkin_data::{BlockId, item_stack::ItemStack};
 +use pumpkin_inventory::crafting::recipe_provider::RecipeCatalog;
 
  use crate::block::entities::{BlockEntity, PropertyDelegate};
  pub use pumpkin_inventory::ExperienceContainer;
-@@ -12,13 +13,13 @@
+@@ -22,13 +23,13 @@ pub trait CookingBlockEntityBase:
      fn get_cooking_total_time(&self) -> u16;
      fn get_lit_time_remaining(&self) -> u16;
      fn get_lit_total_time(&self) -> u16;
@@ -270,7 +270,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 
      fn get_input_item(&self) -> ItemStack;
      fn get_fuel_item(&self) -> ItemStack;
-@@ -30,8 +31,15 @@
+@@ -40,8 +41,15 @@ pub trait CookingBlockEntityBase:
      fn set_lit_total_time(&self, total_time: u16);
 
      fn is_burning(&self) -> bool;
@@ -288,7 +288,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
  }
 
  #[macro_export]
-@@ -54,6 +62,10 @@
+@@ -64,6 +72,10 @@ macro_rules! impl_cooking_block_entity_base {
                  self.lit_total_time.load(Ordering::Relaxed)
              }
 
@@ -299,7 +299,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
              fn get_input_item(&self) -> ItemStack {
                  let items = self
                      .items
-@@ -99,9 +111,8 @@
+@@ -109,9 +121,8 @@ macro_rules! impl_cooking_block_entity_base {
                  self.get_lit_time_remaining() > 0
              }
 
@@ -311,7 +311,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                  let mut recipes = self
                      .recipes_used
                      .lock()
-@@ -109,96 +120,59 @@
+@@ -119,96 +130,59 @@ macro_rules! impl_cooking_block_entity_base {
                  *recipes.entry(recipe_id).or_insert(0) += 1;
              }
 
@@ -334,8 +334,14 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -                }
 -                recipes.clear();
 -                total_xp.floor() as i32
--            }
--
++                recipes.drain().filter_map(|(recipe_id, count)| {
++                    let xp = catalog.cooking_experience(&recipe_id)? * count as f32;
++                    let rounded = xp.floor() as i32;
++                    let bonus = xp.fract() > 0.0 && rand::random::<f32>() < xp.fract();
++                    Some(rounded.saturating_add(i32::from(bonus)))
++                }).fold(0, i32::saturating_add)
+             }
+
 -            fn can_accept_recipe_output(
 -                &self,
 -                recipe: Option<&pumpkin_data::recipes::CookingRecipe>,
@@ -343,14 +349,6 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -            ) -> bool {
 -                let Some(recipe) = recipe else { return false };
 -                let Ok(items) = self.items.try_read() else {
-+                recipes.drain().filter_map(|(recipe_id, count)| {
-+                    let xp = catalog.cooking_experience(&recipe_id)? * count as f32;
-+                    let rounded = xp.floor() as i32;
-+                    let bonus = xp.fract() > 0.0 && rand::random::<f32>() < xp.fract();
-+                    Some(rounded.saturating_add(i32::from(bonus)))
-+                }).fold(0, i32::saturating_add)
-+            }
-+
 +            fn can_accept_recipe_output(&self, output: &ItemStack) -> bool {
 +                self.items.try_read().is_ok_and(|items| {
 +                    !items[0].is_empty()
@@ -389,7 +387,8 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 +                    )
                  {
 -                    return true;
--                }
++                    return false;
+                 }
 -                false
 -            }
 -            fn craft_recipe(&self, recipe: Option<&pumpkin_data::recipes::CookingRecipe>) -> bool {
@@ -419,7 +418,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -
 -                        // Track recipe usage for XP calculation (vanilla RecipesUsed format)
 -                        self.add_recipe_used(recipe);
--
+
 -                        if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
 -                            && !items[1].is_empty()
 -                            && items[1].item.id == pumpkin_data::item::Item::BUCKET.id
@@ -430,17 +429,13 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -                        items[0].decrement(1);
 -                        return true;
 -                    }
--                }
--
--                false
-+                    return false;
-+                }
-+
 +                if items[2].is_empty() {
 +                    items[2] = output;
 +                } else {
 +                    items[2].increment(output.item_count);
-+                }
+                 }
+-
+-                false
 +                self.add_recipe_used(id);
 +                if items[0].item.id == pumpkin_data::item::Item::WET_SPONGE.id
 +                    && !items[1].is_empty()
@@ -453,7 +448,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
              }
          }
      };
-@@ -258,9 +232,11 @@
+@@ -268,9 +242,11 @@ macro_rules! impl_experience_container_for_cooking {
          impl $crate::block::entities::furnace_like_block_entity::ExperienceContainer
              for $struct_name
          {
@@ -468,13 +463,11 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
              }
          }
      };
-@@ -445,17 +421,38 @@
+@@ -455,17 +431,38 @@ macro_rules! impl_block_entity_for_cooking {
                      return;
                  };
 
-+                use pumpkin_inventory::crafting::recipe_provider::{GenericCookingRecipe, RecipeProvider};
-+
-                 let is_top_items_empty = top_item.is_empty();
+-                let is_top_items_empty = top_item.is_empty();
 -
 -                let furnace_recipe = pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
 -                    top_item.item,
@@ -483,7 +476,9 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -
 -                let can_accept_output = self
 -                    .can_accept_recipe_output(furnace_recipe, self.get_max_count_per_stack());
--
++                use pumpkin_inventory::crafting::recipe_provider::{GenericCookingRecipe, RecipeProvider};
+
++                let is_top_items_empty = top_item.is_empty();
                  let bottom_items_is_empty = bottom_item.is_empty();
 +                if !is_burning && self.get_cooking_time_spent() == 0 && is_top_items_empty {
 +                    return;
@@ -516,7 +511,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                  if self.is_burning() || !bottom_items_is_empty && !is_top_items_empty {
                      if !self.is_burning() && can_accept_output {
                          let is_fast = matches!(
-@@ -469,13 +466,13 @@
+@@ -479,13 +476,13 @@ macro_rules! impl_block_entity_for_cooking {
 
                          let mut burn_ticks = adjusted_fuel_ticks;
                          let mut burn_cancelled = false;
@@ -527,12 +522,12 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                                  bottom_item.item.registry_key.to_string(),
                                  adjusted_fuel_ticks as u32,
                              );
--                            server.plugin_manager.fire_blocking(&server, &mut burn_event);
-+                            server.plugin_manager.fire_blocking(server, &mut burn_event);
+-                            burn_event = server.plugin_manager.fire_blocking(&server, burn_event);
++                            burn_event = server.plugin_manager.fire_blocking(server, burn_event);
                              if burn_event.cancelled {
                                  burn_cancelled = true;
                              } else {
-@@ -488,6 +485,19 @@
+@@ -498,6 +495,19 @@ macro_rules! impl_block_entity_for_cooking {
 
                              if self.is_burning() {
                                  is_dirty = true;
@@ -552,7 +547,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                                  if let Ok(mut items_guard) = self.items.try_write() {
                                      if !items_guard[1].is_empty() {
                                          let remainder = items_guard[1].item.crafting_remainder;
-@@ -521,13 +531,13 @@
+@@ -531,13 +541,13 @@ macro_rules! impl_block_entity_for_cooking {
                      if self.is_burning() && can_accept_output {
                          let mut start_cancelled = false;
                          if self.get_cooking_time_spent() == 0 {
@@ -563,12 +558,12 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                                      top_item.item.registry_key.to_string(),
                                      self.get_cooking_total_time() as u32,
                                  );
--                                server.plugin_manager.fire_blocking(&server, &mut start_event);
-+                                server.plugin_manager.fire_blocking(server, &mut start_event);
+-                                start_event = server.plugin_manager.fire_blocking(&server, start_event);
++                                start_event = server.plugin_manager.fire_blocking(server, start_event);
                                  if start_event.cancelled {
                                      start_cancelled = true;
                                  } else {
-@@ -540,24 +550,22 @@
+@@ -550,24 +560,22 @@ macro_rules! impl_block_entity_for_cooking {
 
                              if self.get_cooking_time_spent() == self.get_cooking_total_time() {
                                  self.set_cooking_time_spent(0);
@@ -587,8 +582,8 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -                                            cooking_recipe.result.id.to_string(),
 +                                            cooking_recipe.output_id().to_owned(),
                                          );
--                                        server.plugin_manager.fire_blocking(&server, &mut smelt_event);
-+                                        server.plugin_manager.fire_blocking(server, &mut smelt_event);
+-                                        smelt_event = server.plugin_manager.fire_blocking(&server, smelt_event);
++                                        smelt_event = server.plugin_manager.fire_blocking(server, smelt_event);
                                          if smelt_event.cancelled {
                                              smelt_cancelled = true;
                                          }
@@ -599,18 +594,14 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                                          is_dirty = true;
                                      }
                                  }
-@@ -611,21 +619,17 @@
+@@ -627,21 +635,17 @@ macro_rules! impl_block_entity_for_cooking {
              where
                  Self: Sized,
              {
 -                let cooking_total_time = AtomicU16::new(
 -                    nbt.get_short("cooking_total_time")
 -                        .map_or(0, |cooking_total_time| cooking_total_time as u16),
-+                let ticks = |key| AtomicU16::new(
-+                    nbt.get_short(key).map(|value| value as u16)
-+                        .or_else(|| nbt.get_numeric_int(key).and_then(|value| u16::try_from(value).ok()))
-+                        .unwrap_or_default(),
-                 );
+-                );
 -                let cooking_time_spent = AtomicU16::new(
 -                    nbt.get_short("cooking_time_spent")
 -                        .map_or(0, |cooking_time_spent| cooking_time_spent as u16),
@@ -618,7 +609,11 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 -                let lit_total_time = AtomicU16::new(
 -                    nbt.get_short("lit_total_time")
 -                        .map_or(0, |lit_total_time| lit_total_time as u16),
--                );
++                let ticks = |key| AtomicU16::new(
++                    nbt.get_short(key).map(|value| value as u16)
++                        .or_else(|| nbt.get_numeric_int(key).and_then(|value| u16::try_from(value).ok()))
++                        .unwrap_or_default(),
+                 );
 -                let lit_time_remaining = AtomicU16::new(
 -                    nbt.get_short("lit_time_remaining")
 -                        .map_or(0, |lit_time_remaining| lit_time_remaining as u16),
@@ -631,7 +626,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                  );
                  // Load RecipesUsed from NBT (vanilla format: map of recipe ID -> craft count)
                  let mut recipes_used_map = HashMap::new();
-@@ -646,6 +650,7 @@
+@@ -662,6 +666,7 @@ macro_rules! impl_block_entity_for_cooking {
                      cooking_time_spent,
                      lit_total_time,
                      lit_time_remaining,
@@ -639,7 +634,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
                      recipes_used: std::sync::Mutex::new(recipes_used_map),
                      metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                  };
-@@ -655,10 +660,11 @@
+@@ -671,10 +676,11 @@ macro_rules! impl_block_entity_for_cooking {
              }
 
              fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
@@ -655,7 +650,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 
                  // Save RecipesUsed in vanilla format (map of recipe ID -> craft count)
                  {
-@@ -736,10 +742,11 @@
+@@ -752,10 +758,11 @@ macro_rules! impl_block_entity_for_cooking {
 
              fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                  let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
@@ -671,10 +666,11 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 
                  if let Ok(recipes) = self.recipes_used.lock() {
                      if !recipes.is_empty() {
-@@ -832,6 +839,32 @@
+@@ -847,6 +854,32 @@ mod tests {
+     use super::*;
      use pumpkin_util::math::position::BlockPos;
 
-     #[test]
++    #[test]
 +    fn multi_item_output_preserves_input_and_recipe_count_when_it_cannot_fit() {
 +        use crate::block::entities::furnace::FurnaceBlockEntity;
 +        use pumpkin_data::item::Item;
@@ -700,14 +696,13 @@ diff --git a/crates/pumpkin-core/src/block/entities/furnace_like_block_entity.rs
 +        assert_eq!(furnace.recipes_used.lock().unwrap()["example:leather"], 1);
 +    }
 +
-+    #[test]
+     #[test]
      fn furnace_actor_builder() {
          let pos = BlockPos::new(10, 60, 20);
-         let nbt = build_furnace_actor("Smoker", pos, 150, 40, 200, 5, Some("Custom Smoker"));
 diff --git a/crates/pumpkin-core/src/block/entities/smoker.rs b/crates/pumpkin-core/src/block/entities/smoker.rs
 --- a/crates/pumpkin-core/src/block/entities/smoker.rs
 +++ b/crates/pumpkin-core/src/block/entities/smoker.rs
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,7 @@ use std::{
      collections::HashMap,
      sync::{
          Arc, Mutex as StdMutex, RwLock,
@@ -716,7 +711,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/smoker.rs b/crates/pumpkin-c
      },
  };
 
-@@ -29,11 +29,12 @@
+@@ -29,11 +29,12 @@ pub struct SmokerBlockEntity {
      pub cooking_total_time: AtomicU16,
      pub lit_time_remaining: AtomicU16,
      pub lit_total_time: AtomicU16,
@@ -730,7 +725,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/smoker.rs b/crates/pumpkin-c
      pub recipes_used: StdMutex<HashMap<String, u32>>,
      pub metadata: super::ContainerMetadata,
  }
-@@ -52,6 +53,7 @@
+@@ -52,6 +53,7 @@ impl SmokerBlockEntity {
              cooking_total_time: AtomicU16::new(0),
              cooking_time_spent: AtomicU16::new(0),
              lit_total_time: AtomicU16::new(0),
@@ -741,7 +736,7 @@ diff --git a/crates/pumpkin-core/src/block/entities/smoker.rs b/crates/pumpkin-c
 diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
 --- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
 +++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
-@@ -48,13 +48,13 @@
+@@ -48,13 +48,13 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
                  category,
              }))
          }
@@ -759,7 +754,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
              .map(|c| DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(c))),
          "brewing" => parse_brewing(recipe_id, &value).map(DynamicRecipe::Brewing),
          _ => None,
-@@ -163,15 +163,6 @@
+@@ -163,15 +163,6 @@ pub fn parse_builtin_crafting_recipe(id: String, value: &Value) -> Option<Dynami
          "crafting_shapeless" => parse_shapeless(id, value, parse_crafting_result)?,
          _ => return None,
      };
@@ -775,7 +770,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
      let result = match &crafting {
          OwnedCraftingRecipe::Shaped {
              key,
-@@ -179,13 +170,11 @@
+@@ -179,13 +170,11 @@ pub fn parse_builtin_crafting_recipe(id: String, value: &Value) -> Option<Dynami
              result,
              ..
          } => {
@@ -794,7 +789,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
                  return None;
              }
              result
-@@ -196,14 +185,73 @@
+@@ -196,14 +185,73 @@ pub fn parse_builtin_crafting_recipe(id: String, value: &Value) -> Option<Dynami
              ..
          } => {
              if !(1..=MAX_SIZE * MAX_SIZE).contains(&ingredients.len())
@@ -870,7 +865,7 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
  }
 
  fn parse_category(value: Option<&Value>) -> RecipeCategoryTypes {
-@@ -328,9 +376,10 @@
+@@ -328,9 +376,10 @@ fn parse_cooking(
      recipe_id: String,
      value: &Value,
      default_cooking_time: i32,
@@ -882,11 +877,10 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
      let category = parse_category(value.get("category"));
      let group = value
          .get("group")
-@@ -517,6 +566,54 @@
- #[cfg(test)]
+@@ -518,6 +567,54 @@ fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithing
  mod tests {
      use super::*;
-+
+
 +    #[test]
 +    fn builtin_furnace_recipe_validates_time_ingredient_and_result() {
 +        let value = serde_json::json!({
@@ -934,13 +928,14 @@ diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pum
 +            assert!(parse(&invalid_recipe).is_none(), "{invalid_recipe}");
 +        }
 +    }
-
++
      #[test]
      fn shapeless_result_keeps_item_components() {
+         let json = r##"{
 diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
 --- a/crates/pumpkin-core/src/net/java/play/place_recipe.rs
 +++ b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
-@@ -13,9 +13,12 @@
+@@ -13,9 +13,12 @@ impl JavaClient {
              GenericIngredient, compute_biggest_craftable, take_n_ingredient,
          };
          use crate::server::recipe::DynamicRecipe;
@@ -955,7 +950,7 @@ diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pump
          use pumpkin_protocol::java::client::play::{
              dynamic_recipe_book_entries, recipe_book_crafting_count,
              recipe_book_vanilla_crafting_entries,
-@@ -71,31 +74,45 @@
+@@ -69,31 +72,45 @@ impl JavaClient {
              }
          };
 
@@ -971,25 +966,22 @@ diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pump
              grid_width * grid_width
          };
          let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
--
++        let dynamic_offset = crafting_display_count + cooking_display_count;
+
 -        if is_cooking_window {
 -            if target_id < crafting_display_count
 -                || target_id >= crafting_display_count + cooking_display_count
 -            {
--                return;
--            }
++        if let Some(kind) = cooking_kind {
++            if target_id < crafting_display_count {
+                 return;
+             }
 -            let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
 -            let ingredient = match (window_type, cooking_recipe) {
 -                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
 -                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
 -                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
 -                _ => return,
-+        let dynamic_offset = crafting_display_count + cooking_display_count;
-+
-+        if let Some(kind) = cooking_kind {
-+            if target_id < crafting_display_count {
-+                return;
-+            }
 +            let ingredient = if target_id < dynamic_offset {
 +                let Some(recipe) = vanilla_cooking_for_kind(
 +                    &RECIPES_COOKING[target_id - crafting_display_count],
@@ -1019,17 +1011,15 @@ diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pump
          } else if target_id < crafting_display_count {
              let Some((index, _, recipe)) = recipe_book_vanilla_crafting_entries().nth(target_id)
              else {
-@@ -144,10 +161,10 @@
+@@ -142,10 +159,10 @@ impl JavaClient {
                  _ => return,
              }
          } else {
 -            if target_id < crafting_display_count + cooking_display_count {
--                return;
--            }
--            let dynamic_id = target_id - crafting_display_count - cooking_display_count;
 +            if target_id < dynamic_offset {
-+                return;
-+            }
+                 return;
+             }
+-            let dynamic_id = target_id - crafting_display_count - cooking_display_count;
 +            let dynamic_id = target_id - dynamic_offset;
              let Some((_, recipe @ DynamicRecipe::Crafting(crafting))) =
                  dynamic_recipe_book_entries(dynamic_recipes).nth(dynamic_id)
@@ -1039,11 +1029,10 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
 +++ b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
 @@ -1,7 +1,17 @@
 -use std::sync::Arc;
--
++use std::{collections::HashMap, sync::Arc};
+
 -use pumpkin_data::recipes::{CRAFTING_RECIPE_IDS, CraftingRecipeTypes};
 -use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
-+use std::{collections::HashMap, sync::Arc};
-+
 +use pumpkin_data::{
 +    item::Item,
 +    item_stack::ItemStack,
@@ -1059,7 +1048,7 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
 
  pub trait RecipeProvider: Send + Sync {
      fn recipe_catalog(&self) -> Arc<RecipeCatalog>;
-@@ -16,6 +26,8 @@
+@@ -16,6 +26,8 @@ pub struct RecipeCatalog {
      recipes: Vec<DynamicRecipe>,
      crafting_replacements: Box<[Option<usize>]>,
      crafting_additions: Vec<usize>,
@@ -1068,7 +1057,7 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
  }
 
  impl RecipeCatalog {
-@@ -42,6 +54,13 @@
+@@ -42,6 +54,13 @@ impl RecipeCatalog {
                      self.crafting_additions.push(index);
                  }
              }
@@ -1082,7 +1071,7 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
              self.recipes.push(recipe);
          }
      }
-@@ -64,6 +83,49 @@
+@@ -64,6 +83,49 @@ impl RecipeCatalog {
          }
      }
 
@@ -1132,7 +1121,7 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
      pub fn crafting_additions(&self) -> impl Iterator<Item = &OwnedCraftingRecipe> {
          self.crafting_additions
              .iter()
-@@ -74,6 +136,71 @@
+@@ -74,6 +136,71 @@ impl RecipeCatalog {
      }
  }
 
@@ -1207,7 +1196,7 @@ diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/p
 diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handler.rs b/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handler.rs
 --- a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handler.rs
 +++ b/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handler.rs
-@@ -2,12 +2,13 @@
+@@ -2,12 +2,13 @@ use std::any::Any;
  use std::sync::Arc;
 
  use crate::{
@@ -1222,7 +1211,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handl
  use pumpkin_data::screen::WindowType;
 
  use crate::{
-@@ -20,31 +21,20 @@
+@@ -20,31 +21,20 @@ use crate::{
 
  use super::furnace_like_slot::{FurnaceLikeSlot, FurnaceLikeSlotType, FurnaceOutputSlot};
 
@@ -1262,7 +1251,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handl
      pub window_type: WindowType,
      pub behaviour: ScreenHandlerBehaviour,
  }
-@@ -67,6 +57,7 @@
+@@ -67,6 +57,7 @@ impl FurnaceLikeScreenHandler {
          property_delegate: &Arc<dyn PropertyDelegate>,
          experience_container: Arc<dyn ExperienceContainer>,
          window_type: WindowType,
@@ -1270,7 +1259,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handl
      ) -> Self {
          struct FurnaceLikeScreenListener;
          impl ScreenHandlerListener for FurnaceLikeScreenListener {
-@@ -86,6 +77,7 @@
+@@ -86,6 +77,7 @@ impl FurnaceLikeScreenHandler {
              inventory,
              property_delegate: property_delegate.clone(),
              experience_container,
@@ -1278,7 +1267,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_screen_handl
              window_type,
              behaviour: ScreenHandlerBehaviour::new(sync_id, Some(window_type)),
          };
-@@ -114,12 +106,18 @@
+@@ -114,12 +106,18 @@ impl FurnaceLikeScreenHandler {
          self.add_slot(Arc::new(FurnaceOutputSlot::new(
              self.inventory.clone(),
              self.experience_container.clone(),
@@ -1313,7 +1302,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_slot.rs b/cr
  use pumpkin_data::{
      data_component_impl::CookingFuelImpl, item::Item, statistic::StatisticCategory,
  };
-@@ -101,6 +104,7 @@
+@@ -101,6 +104,7 @@ impl Slot for FurnaceLikeSlot {
  pub struct FurnaceOutputSlot {
      pub inventory: Arc<dyn Inventory>,
      pub experience_container: Arc<dyn ExperienceContainer>,
@@ -1321,7 +1310,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_slot.rs b/cr
      pub id: AtomicU8,
  }
 
-@@ -113,10 +117,12 @@
+@@ -113,10 +117,12 @@ impl FurnaceOutputSlot {
      pub fn new(
          inventory: Arc<dyn Inventory>,
          experience_container: Arc<dyn ExperienceContainer>,
@@ -1334,7 +1323,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_slot.rs b/cr
              id: AtomicU8::new(0),
          }
      }
-@@ -149,7 +155,9 @@
+@@ -149,7 +155,9 @@ impl Slot for FurnaceOutputSlot {
              stack.item_count as i32,
          );
          // Extract accumulated experience and award to player
@@ -1348,7 +1337,7 @@ diff --git a/crates/pumpkin-inventory/src/furnace_like/furnace_like_slot.rs b/cr
 diff --git a/crates/pumpkin-inventory/src/window_property.rs b/crates/pumpkin-inventory/src/window_property.rs
 --- a/crates/pumpkin-inventory/src/window_property.rs
 +++ b/crates/pumpkin-inventory/src/window_property.rs
-@@ -151,5 +151,5 @@
+@@ -151,5 +151,5 @@ pub trait PropertyDelegate: Sync + Send {
  /// Trait for extracting smelting experience from cooking block entities.
  pub trait ExperienceContainer: Send + Sync {
      /// Extract and reset accumulated experience, returning the total as an integer
@@ -1367,7 +1356,7 @@ diff --git a/crates/pumpkin-protocol/src/codec/recipe.rs b/crates/pumpkin-protoc
 
  use pumpkin_data::item::Item;
  use pumpkin_data::tag::Taggable;
-@@ -95,6 +95,26 @@
+@@ -95,6 +95,26 @@ pub enum OwnedCookingRecipeType {
      CampfireCooking(OwnedCookingRecipe),
  }
 
@@ -1397,12 +1386,10 @@ diff --git a/crates/pumpkin-protocol/src/codec/recipe.rs b/crates/pumpkin-protoc
 diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
 --- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
 +++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
-@@ -77,6 +77,15 @@
-     static COUNT: std::sync::LazyLock<usize> =
-         std::sync::LazyLock::new(|| recipe_book_vanilla_crafting_entries().count());
+@@ -79,6 +79,15 @@ pub fn recipe_book_crafting_count() -> usize {
      *COUNT
-+}
-+
+ }
+
 +fn vanilla_cooking_id(recipe: &CookingRecipeType) -> &str {
 +    match recipe {
 +        CookingRecipeType::Smelting(recipe)
@@ -1410,10 +1397,12 @@ diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/c
 +        | CookingRecipeType::Smoking(recipe)
 +        | CookingRecipeType::CampfireCooking(recipe) => recipe.recipe_id,
 +    }
- }
-
++}
++
  pub fn recipe_book_dynamic_offset() -> usize {
-@@ -602,6 +611,15 @@
+     recipe_book_crafting_count() + RECIPES_COOKING.len()
+ }
+@@ -602,6 +611,15 @@ impl ClientPacket for CRecipeBookAdd<'_> {
              .filter_map(DynamicRecipe::recipe_id)
              .filter(|id| id.starts_with("minecraft:"))
              .collect();
@@ -1429,7 +1418,7 @@ diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/c
          let base_count = if self.include_base {
              let crafting = if replaced_crafting.is_empty() {
                  recipe_book_crafting_count()
-@@ -610,7 +628,15 @@
+@@ -610,7 +628,15 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                      .filter(|(_, id, _)| !replaced_crafting.contains(id))
                      .count()
              };
@@ -1446,7 +1435,7 @@ diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/c
          } else {
              0
          };
-@@ -690,7 +716,7 @@
+@@ -690,7 +716,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                  group.map(Cow::Borrowed),
              );
              let flags = entry_flags(self.replace, true, highlight);

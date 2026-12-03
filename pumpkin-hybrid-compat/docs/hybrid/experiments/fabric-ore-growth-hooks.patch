@@ -1,7 +1,7 @@
 diff --git a/crates/pumpkin-core/src/block/mod.rs b/crates/pumpkin-core/src/block/mod.rs
 --- a/crates/pumpkin-core/src/block/mod.rs
 +++ b/crates/pumpkin-core/src/block/mod.rs
-@@ -545,6 +545,14 @@ pub fn collect_loot(
+@@ -543,6 +543,14 @@ pub fn collect_loot(
      items
  }
 
@@ -16,7 +16,7 @@ diff --git a/crates/pumpkin-core/src/block/mod.rs b/crates/pumpkin-core/src/bloc
  /// The items a block drops: its loot table, or what the registration of a custom block says.
  fn block_loot(world: &Arc<World>, block: &Block, params: &LootContextParameters) -> Vec<ItemStack> {
      // The loot conditions and nested table lookups below read the world and the held tool, which
-@@ -559,6 +567,11 @@ fn block_loot(world: &Arc<World>, block: &Block, params: &LootContextParameters)
+@@ -557,6 +565,11 @@ fn block_loot(world: &Arc<World>, block: &Block, params: &LootContextParameters)
          ),
          ..params.clone()
      };
@@ -54,7 +54,7 @@ diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src
  pub fn install_dynamic_uses(
      behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)>,
  ) -> Result<(), &'static str> {
-@@ -1575,7 +1591,12 @@ impl BlockRegistry {
+@@ -1574,7 +1590,12 @@ impl BlockRegistry {
      #[must_use]
      pub fn get_pumpkin_block(&self, block: BlockId) -> Option<&Arc<dyn BlockBehaviour>> {
          if block.as_u16() >= BlockId::COUNT {
@@ -71,8 +71,8 @@ diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -243,6 +243,10 @@ struct ForcedEntityLoads {
-     retry_after_tick: i64,
+@@ -285,6 +285,10 @@ impl PumpkinError for GetBlockError {
+     }
  }
 
 +/// What a host runs at the head of every random tick of a block, with its state.
@@ -82,7 +82,7 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
  /// What a host runs once a joining player is in its level, after the join message, where
  /// vanilla's `ServerLevel.addNewPlayer` fires Fabric API's `ServerEntityEvents.ENTITY_LOAD`.
  pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
-@@ -2589,6 +2593,13 @@ impl World {
+@@ -2812,6 +2816,13 @@ impl World {
                              (false, false) => (None, None),
                          };
 
@@ -99,7 +99,7 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
 diff --git a/crates/pumpkin-data/src/generated/block.rs b/crates/pumpkin-data/src/generated/block.rs
 --- a/crates/pumpkin-data/src/generated/block.rs
 +++ b/crates/pumpkin-data/src/generated/block.rs
-@@ -6530,7 +6530,15 @@ pub fn is_liquid(id: BlockStateId) -> bool {
+@@ -7155,7 +7155,15 @@ pub fn is_liquid(id: BlockStateId) -> bool {
  #[must_use]
  pub fn has_random_ticks(id: BlockStateId) -> bool {
      __random_ticks_bitset::random_ticks_contains(id.as_u16())
